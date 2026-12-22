@@ -1,0 +1,41 @@
+# ZERO FRONT — servidor de juego en Cloudflare Workers + Durable Objects + D1.
+# Ver server/README.md para el despliegue paso a paso.
+name = "zero-front-server"
+main = "src/worker.ts"
+compatibility_date = "2025-11-01"
+# Sin nodejs_compat: el código del Worker solo usa APIs web (WebCrypto, fetch, WebSocket).
+
+[observability]
+enabled = true
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDO"
+
+[[durable_objects.bindings]]
+name = "REGISTRY"
+class_name = "RegistryDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDO", "RegistryDO"]
+
+# D1: crear con `npx wrangler d1 create zero-front-db` y pegar aquí el database_id devuelto.
+# El id de abajo es un MARCADOR (wrangler dev usa una base local y no lo necesita).
+[[d1_databases]]
+binding = "DB"
+database_name = "zero-front-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+# Orígenes del cliente separados por comas. "*" solo si se pone explícitamente (no recomendado).
+ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"
+REGION = "global"
+MAX_ROOMS = "500"
+TICK_HZ = "30"
+# % de XP extra en el modo destacado de la semana (0-100; 0 = sin bonificación).
+EVENT_XP_BONUS = "25"
+
+[dev]
+port = 8787

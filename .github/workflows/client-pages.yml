@@ -1,0 +1,56 @@
+name: Cliente · GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Instalar dependencias
+        run: npm ci
+      - name: Comprobación de tipos
+        run: npm run typecheck
+      - name: Pruebas
+        run: npm test
+      - name: Compilar cliente
+        run: npm run build
+        env:
+          # Variables PÚBLICAS (Settings → Secrets and variables → Actions → Variables).
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_WS_URL: ${{ vars.VITE_WS_URL }}
+          VITE_BASE_PATH: ${{ vars.VITE_BASE_PATH || './' }}
+          VITE_ICE_SERVERS: ${{ vars.VITE_ICE_SERVERS }}
+          VITE_GAME_VERSION: ${{ vars.VITE_GAME_VERSION || github.sha }}
+      - name: Fallback SPA para GitHub Pages
+        run: cp client/dist/index.html client/dist/404.html
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: client/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

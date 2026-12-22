@@ -1,0 +1,1032 @@
+/**
+ * First-person viewmodel: arms (sleeves, multi-part gloves with fingers, watch) holding the active
+ * weapon, fully procedural animation (springs + easing).
+ *
+ * Rendering: a SECOND camera (`vm.camera`) parented to the world camera renders only the
+ * VIEWMODEL_LAYER after the world, with the depth buffer cleared → the weapon never clips into
+ * walls, and it has its own FOV (gfx.viewmodelFov). The constructor appends it to
+ * `scene.activeCameras` ([world, vm]); meshes of the viewmodel use layerMask VIEWMODEL_LAYER, which
+ * the world camera (default mask 0x0FFFFFFF) does not draw. Shadow maps / render targets are
+ * rendered once per frame (scene level), so the second camera is cheap (~10 draw calls).
+ * Glow layers / world post-processes should be bound to the world camera only.
+ *
+ *   const vm = new ViewModel(scene, worldCamera, assets, gfx);
+ *   vm.setWeapons({ def, attachments, camo }, { def: pistol, attachments: [], camo: null });
+ *   vm.onShot = (e) => effects.muzzleFlash(e.pos, e.dir, e.suppressed);
+ *   // per frame, after moving the world camera:
+ *   vm.update(dtMs, input);
+ *   // when the sim fires:
+ *   vm.fire();
+ */
+import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
+import { Camera } from '@babylonjs/core/Cameras/camera';
+import { TargetCamera } from '@babylonjs/core/Cameras/targetCamera';
+import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
+import type { Mesh } from '@babylonjs/core/Meshes/mesh';
+import type { Scene } from '@babylonjs/core/scene';
+import type { Observer } from '@babylonjs/core/Misc/observable';
+import type { AttachmentDef, CamoDef, WeaponDef } from '@zf/shared/types/content';
+import type { AssetManager } from '../engine/assets';
+import { horizontalFovToVerticalRad, type GraphicsSettings } from '../engine/graphicsSettings';
+import { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
+import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
+import { Color3 } from '@babylonjs/core/Maths/math.color';
+import { setSceneGlowCamera } from './sceneRegistry';
+import { GeoBatch, tr, under } from './geo';
+import { Rig, type BoneSpec } from './avatar/rig';
+import { addHand } from './avatar/hands';
+import { accentMat, gearMat, glovesMat, sleeveMat } from './avatar/amat';
+import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
+import { solveTwoBone, quatRotX } from '../animation/ik';
+import { Spring } from '../animation/spring';
+import { bump, clamp, clamp01, damp, easeInOutCubic, lerp, sinNoise, smoothstep, window01 } from '../animation/easing';
+
+/** Layer of every viewmodel mesh (rendered only by the viewmodel camera). */
+export const VIEWMODEL_LAYER = 0x10000000;
+/** Mask the world camera should keep (Babylon default) so it never draws the viewmodel. */
+export const WORLD_LAYER_MASK = 0x0fffffff;
+
+export interface ViewModelWeapon {
+  def: WeaponDef;
+  attachments: readonly AttachmentDef[];
+  camo: CamoDef | null;
+}
+
+export interface ViewModelInput {
+  /** Slot to show (0 primary, 1 secondary). */
+  activeSlot: 0 | 1;
+  /** Aim-down-sights blend 0..1 (from the sim). */
+  adsT: number;
+  /** Horizontal speed (m/s). */
+  moveSpeed: number;
+  sprinting: boolean;
+  sliding: boolean;
+  crouched: boolean;
+  prone: boolean;
+  airborne: boolean;
+  /** Downward impact speed (m/s) on the frame the player landed; omit/0 otherwise. */
+  landed?: number;
+  /** Reload progress 0..1, null when not reloading. */
+  reloadT: number | null;
+  /** Empty reload (chamber / bolt / slide release added). */
+  reloadEmpty: boolean;
+  /**
+   * Weapon switch progress 0..1, null when idle. 0..0.5 lowers the previously shown weapon,
+   * 0.5..1 raises `activeSlot`.
+   */
+  switchT: number | null;
+  /** Inspect progress 0..1 or null. */
+  inspectT: number | null;
+  /** Melee (weapon bash) progress 0..1 or null. */
+  meleeT: number | null;
+  /** Grenade throw (left arm) progress 0..1 or null. Release at ≈0.42. */
+  throwT: number | null;
+  /** Look delta this frame (rad, + = right / up) for sway. */
+  lookDeltaYaw: number;
+  lookDeltaPitch: number;
+  reduceMotion: boolean;
+  /** Hide the viewmodel (dead, spectating, scoped, menus). */
+  hidden: boolean;
+}
+
+export interface ViewModelShot {
+  /** Muzzle position/direction in WORLD space, corrected for the FOV difference so that world-camera effects line up on screen. */
+  pos: Vector3;
+  dir: Vector3;
+  /** Ejection port (world, FOV-corrected) and ejection direction. */
+  ejectPos: Vector3;
+  ejectDir: Vector3;
+  /** Raw viewmodel muzzle node (VIEWMODEL_LAYER space) for effects rendered by the VM camera. */
+  muzzleNode: TransformNode;
+  suppressed: boolean;
+  slot: 0 | 1;
+}
+
+export interface AdsInfo {
+  reticle: WeaponMesh['reticle'];
+  /** High-magnification optic: HUD draws a scope overlay; the viewmodel hides near full ADS. */
+  scoped: boolean;
+  /** FOV multiplier of the optic (null = use WeaponStats.adsZoom). */
+  opticZoom: number | null;
+  /** True while the viewmodel is hidden for the scope overlay. */
+  scopeOverlay: boolean;
+}
+
+const UA = 0.42;
+const FA = 0.4;
+const VM_BONES: readonly BoneSpec[] = [
+  { name: 'upperArmR', parent: null, x: 0.2, y: -0.32, z: 0.12 },
+  { name: 'foreArmR', parent: 'upperArmR', x: 0, y: -UA, z: 0 },
+  { name: 'handR', parent: 'foreArmR', x: 0, y: -FA, z: 0 },
+  { name: 'upperArmL', parent: null, x: -0.12, y: -0.32, z: 0.2 },
+  { name: 'foreArmL', parent: 'upperArmL', x: 0, y: -UA, z: 0 },
+  { name: 'handL', parent: 'foreArmL', x: 0, y: -FA, z: 0 },
+];
+
+interface Pose {
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  ry: number;
+  rz: number;
+}
+const pose = (x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0): Pose => ({ x, y, z, rx, ry, rz });
+function addPose(o: Pose, p: Pose, w: number): void {
+  o.x += p.x * w;
+  o.y += p.y * w;
+  o.z += p.z * w;
+  o.rx += p.rx * w;
+  o.ry += p.ry * w;
+  o.rz += p.rz * w;
+}
+
+/** Hip hold: right wrist (gripR anchor) position + weapon rotation, camera space. */
+const HIP_LONG = pose(0.17, -0.235, 0.6, 0.0, -0.045, 0.03);
+const HIP_HAND = pose(0.12, -0.2, 0.62, 0.0, -0.035, 0.0);
+const SPRINT_LONG = pose(-0.03, -0.035, -0.06, 0.42, -0.85, 0.5);
+const SPRINT_HAND = pose(-0.03, -0.07, -0.1, 0.95, -0.25, 0.1);
+
+/** Viewmodel FOV (deg) at full ADS, whatever the player's viewmodel FOV is: sights are designed for it. */
+const ADS_VM_FOV = 68;
+
+interface Slot {
+  spec: ViewModelWeapon;
+  key: string;
+  w: WeaponMesh;
+  /** Reticle sprite of the mounted optic. */
+  ret: Mesh | null;
+}
+
+function specKey(s: ViewModelWeapon): string {
+  return `${s.def.id}|${s.attachments.map((a) => a.id).sort().join(',')}`;
+}
+
+export class ViewModel {
+  readonly camera: TargetCamera;
+  /** Camera-space root of the viewmodel. */
+  readonly root: TransformNode;
+  /** Pose node: origin = the active weapon's ADS eye point. */
+  readonly gunPivot: TransformNode;
+  private readonly recoilNode: TransformNode;
+  private readonly armsRoot: TransformNode;
+  private readonly rig: Rig;
+  private armMeshes: Mesh[] = [];
+  private grenade: Mesh | null = null;
+  private slots: [Slot | null, Slot | null] = [null, null];
+  private shown: 0 | 1 = 0;
+  private hipPivot = new Vector3();
+  private hipRot = new Vector3();
+  private fovDeg: number;
+  private reduceMotion = false;
+  private hidden = false;
+  private disposed = false;
+  private sleeveColor = '#3a3f44';
+  private gloveColor = '#2b2f33';
+  private accentColor = '#c8902e';
+  private beforeRender: Observer<Scene> | null = null;
+  private scopeHidden = false;
+  private readonly keyLight: DirectionalLight;
+  private readonly rimLight: DirectionalLight;
+  private moodSrc: HemisphericLight | null | undefined = undefined;
+  /** Called by fire() with world-aligned muzzle/eject info. */
+  onShot: ((e: ViewModelShot) => void) | null = null;
+
+  // animation state
+  private t = 0;
+  private phase = 0;
+  private bobW = 0;
+  private sprintW = 0;
+  private slideW = 0;
+  private crouchW = 0;
+  private proneW = 0;
+  private airW = 0;
+  private ads = 0;
+  private cycleT = -1;
+  private cycleDur = 0.6;
+  private slideKick = 0;
+  private readonly kickZ = new Spring(0, 420, 0.6);
+  private readonly kickRx = new Spring(0, 380, 0.5);
+  private readonly kickRy = new Spring(0, 300, 0.55);
+  private readonly kickRz = new Spring(0, 260, 0.5);
+  private readonly swayX = new Spring(0, 90, 0.75);
+  private readonly swayY = new Spring(0, 90, 0.75);
+  private readonly swayRoll = new Spring(0, 80, 0.7);
+  private readonly landY = new Spring(0, 140, 0.55);
+  private seed = 1;
+
+  // scratch
+  private readonly cur = pose();
+  private readonly tmpP = pose();
+  private readonly mA = new Matrix();
+  private readonly mB = new Matrix();
+  private readonly mC = new Matrix();
+  private readonly mD = new Matrix();
+  private readonly vA = new Vector3();
+  private readonly vB = new Vector3();
+  private readonly vC = new Vector3();
+  private readonly qA = new Quaternion();
+  private readonly qB = new Quaternion();
+  private readonly qC = new Quaternion();
+  private readonly sc = new Vector3();
+  private readonly poleR = new Vector3(0.7, -1, -0.15);
+  private readonly poleL = new Vector3(-0.7, -1, -0.1);
+  private readonly shot: ViewModelShot;
+
+  constructor(
+    readonly scene: Scene,
+    readonly worldCamera: Camera,
+    private readonly assets: AssetManager,
+    gfx: GraphicsSettings,
+  ) {
+    this.fovDeg = gfx.viewmodelFov;
+    this.reduceMotion = gfx.reduceMotion;
+    const cam = new TargetCamera('viewmodel:cam', Vector3.Zero(), scene, false);
+    cam.parent = worldCamera;
+    cam.rotation.set(0, 0, 0);
+    cam.minZ = 0.012;
+    cam.maxZ = 12;
+    cam.layerMask = VIEWMODEL_LAYER;
+    cam.fov = horizontalFovToVerticalRad(this.fovDeg);
+
+    this.camera = cam;
+    if ((worldCamera.layerMask & VIEWMODEL_LAYER) !== 0) worldCamera.layerMask = worldCamera.layerMask & ~VIEWMODEL_LAYER;
+    this.attachCamera();
+
+    // Viewmodel-only light rig, fixed to the camera: a soft key from the upper left and a rim from
+    // the front right that draws the top edges. Colour and strength follow the map (updateMood).
+    const rig = (name: string, x: number, y: number, z: number): DirectionalLight => {
+      const l = new DirectionalLight(name, new Vector3(x, y, z).normalize(), scene);
+      l.parent = cam;
+      l.includeOnlyWithLayerMask = VIEWMODEL_LAYER;
+      l.shadowEnabled = false;
+      return l;
+    };
+    this.keyLight = rig('vm-key', 0.55, -0.75, 0.6);
+    this.rimLight = rig('vm-rim', -0.6, -0.55, -0.75);
+
+    this.root = new TransformNode('viewmodel', scene);
+    this.root.parent = cam;
+    this.gunPivot = new TransformNode('viewmodel:gun', scene);
+    this.gunPivot.parent = this.root;
+    this.gunPivot.rotationQuaternion = Quaternion.Identity();
+    this.recoilNode = new TransformNode('viewmodel:recoil', scene);
+    this.recoilNode.parent = this.gunPivot;
+    this.recoilNode.rotationQuaternion = Quaternion.Identity();
+    this.armsRoot = new TransformNode('viewmodel:arms', scene);
+    this.armsRoot.parent = this.root;
+    this.rig = new Rig(scene, 'vmarms', this.armsRoot, VM_BONES);
+    this.buildArms();
+    this.shot = {
+      pos: new Vector3(),
+      dir: new Vector3(0, 0, 1),
+      ejectPos: new Vector3(),
+      ejectDir: new Vector3(1, 0, 0),
+      muzzleNode: this.gunPivot,
+      suppressed: false,
+      slot: 0,
+    };
+    // keep the world camera as the scene's "main" camera for picking/audio after multi-camera renders
+    this.beforeRender = scene.onAfterRenderObservable.add(() => {
+      if (scene.activeCamera === this.camera) scene.activeCamera = this.worldCamera;
+    });
+  }
+
+  /** (Re)inserts the viewmodel camera after the world camera in scene.activeCameras. */
+  attachCamera(): void {
+    const s = this.scene;
+    const list = s.activeCameras && s.activeCameras.length > 0 ? s.activeCameras.filter((c) => c !== this.camera) : [this.worldCamera];
+    if (!list.includes(this.worldCamera)) list.unshift(this.worldCamera);
+    const wi = list.indexOf(this.worldCamera);
+    list.splice(wi + 1, 0, this.camera);
+    s.activeCameras = list;
+    setSceneGlowCamera(s, this.worldCamera);
+    if (!s.activeCamera || s.activeCamera === this.camera) s.activeCamera = this.worldCamera;
+  }
+
+  /** Tints and scales the rig from the map's lights (looked up again when the map changes). */
+  private updateMood(): void {
+    const hemi = this.scene.getLightByName('map-hemi') as HemisphericLight | null;
+    if (hemi === this.moodSrc) return;
+    this.moodSrc = hemi;
+    const sun = this.scene.getLightByName('map-sun');
+    const y = (c: Color3): number => Math.max(1e-3, 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b);
+    // hue of a light, half way to white
+    const hue = (c: Color3 | undefined, k: number): Color3 => {
+      if (!c) return Color3.White();
+      const l = y(c);
+      return new Color3(1 - k + (k * c.r) / l, 1 - k + (k * c.g) / l, 1 - k + (k * c.b) / l);
+    };
+    const day = clamp01((sun?.intensity ?? 1) / 2);
+    this.keyLight.diffuse = hue(sun?.diffuse, 0.5);
+    this.keyLight.specular = this.keyLight.diffuse.scale(0.8);
+    this.keyLight.intensity = lerp(0.5, 0.65, day);
+    this.rimLight.diffuse = hue(hemi?.diffuse, 0.7);
+    this.rimLight.specular = this.rimLight.diffuse;
+    this.rimLight.intensity = lerp(0.8, 0.75, day);
+  }
+
+  // ================================================================ arms
+
+  private buildArms(): void {
+    for (const m of this.armMeshes) m.dispose(false, false);
+    this.armMeshes = [];
+    const a = this.assets;
+    const sleeve = sleeveMat(a, this.sleeveColor);
+    const glove = glovesMat(a, this.gloveColor);
+    const gear = gearMat(a);
+    const acc = accentMat(a, this.accentColor);
+    const U = new GeoBatch(a.uvScaleOf(sleeve.name));
+    const H = new GeoBatch(a.uvScaleOf(glove.name));
+    const G = new GeoBatch(a.uvScaleOf(gear.name));
+    const A = new GeoBatch(a.uvScaleOf(acc.name));
+    const rig = this.rig;
+    for (const side of [1, -1] as const) {
+      const s = side > 0 ? 'R' : 'L';
+      const ua = rig.idx(`upperArm${s}`);
+      const fa = rig.idx(`foreArm${s}`);
+      const hd = rig.idx(`hand${s}`);
+      const fU = rig.frame(`upperArm${s}`);
+      const fF = rig.frame(`foreArm${s}`);
+      // upper arm + elbow
+      U.capsule(under(fU, tr(0, -UA * 0.5, 0)), 0.056, UA + 0.06, { bone: ua }, 12);
+      U.sphere(under(fF, tr(0, 0.005, -0.004)), 0.104, 12, { bone: fa });
+      // forearm sleeve: tapered + rolled cuff + seam
+      U.cyl(under(fF, tr(0, -FA * 0.47, 0, 0, 0, 0, 1, 1, 0.9)), 0.098, 0.07, FA * 0.9, 20, { bone: fa });
+      U.cyl(under(fF, tr(0, -FA + 0.05, 0, 0, 0, 0, 1, 1, 0.9)), 0.076, 0.079, 0.045, 20, { bone: fa });
+      U.box(under(fF, tr(side * 0.043, -FA * 0.45, 0, 0, 0, 0)), 0.006, FA * 0.7, 0.012, { bone: fa });
+      // velcro patch (accent) on the right forearm, watch on the left wrist
+      if (side > 0) {
+        A.box(under(fF, tr(0.0, -0.1, 0.051, 0.0, 0, 0)), 0.045, 0.06, 0.006, { bone: fa });
+      } else {
+        G.cyl(under(fF, tr(0, -FA + 0.02, 0, 0, 0, 0, 1, 1, 0.85)), 0.081, 0.081, 0.022, 20, { bone: fa });
+        G.box(under(fF, tr(-0.041, -FA + 0.02, 0, 0, 0, 0)), 0.012, 0.036, 0.036, { bone: fa });
+        A.box(under(fF, tr(-0.0475, -FA + 0.02, 0, 0, 0, 0)), 0.002, 0.026, 0.026, { bone: fa });
+      }
+      // rounded wrist joint: no flat cuff cap facing the eye when the wrist bends
+      H.ellipsoid(under(rig.frame(`hand${s}`), tr(0, 0.004, 0)), 0.05, 0.05, 0.046, 12, { bone: hd });
+      addHand(H, G, null, rig.frame(`hand${s}`), side, { curl: side > 0 ? 1.0 : 0.95, lod: 0, bone: hd, scale: 1.04 });
+    }
+    const bounds = { min: new Vector3(-1.5, -1.5, -1.5), max: new Vector3(1.5, 1.5, 1.5) };
+    const meshes = rig.buildSkinned(
+      [
+        { key: 'uniform', mat: sleeve, geo: U },
+        { key: 'gloves', mat: glove, geo: H },
+        { key: 'gear', mat: gear, geo: G },
+        { key: 'accent', mat: acc, geo: A },
+      ],
+      'viewmodel:arms',
+      bounds,
+    );
+    for (const m of meshes) {
+      m.layerMask = VIEWMODEL_LAYER;
+      m.alwaysSelectAsActiveMesh = true;
+      m.receiveShadows = true;
+    }
+    this.armMeshes = meshes;
+    // grenade (left hand, shown during throws)
+    if (!this.grenade) {
+      const g = new GeoBatch(a.uvScaleOf(gear.name));
+      g.ellipsoid(tr(0, 0, 0), 0.058, 0.072, 0.058, 12);
+      g.cyl(tr(0, 0.045, 0), 0.026, 0.03, 0.03, 10);
+      g.box(tr(0.016, 0.03, 0, 0, 0, -0.35), 0.01, 0.06, 0.016);
+      g.torus(tr(-0.02, 0.062, 0, Math.PI / 2, 0, 0), 0.022, 0.004, 10);
+      const mesh = g.build('viewmodel:grenade', this.scene, gearMat(a), rig.node('handL'));
+      if (mesh) {
+        mesh.position.set(0.035, -0.095, 0.0);
+        mesh.layerMask = VIEWMODEL_LAYER;
+        mesh.alwaysSelectAsActiveMesh = true;
+        mesh.setEnabled(false);
+        this.grenade = mesh;
+      }
+    }
+  }
+
+  setGloves(color: string): void {
+    this.gloveColor = color;
+    const mat = glovesMat(this.assets, color);
+    for (const m of this.armMeshes) if ((m.metadata as { matKey?: string } | null)?.matKey === 'gloves') m.material = mat;
+  }
+
+  /** Sleeve (uniform) colour, optional accent (patch/watch face). */
+  setSleeves(color: string, accent?: string): void {
+    this.sleeveColor = color;
+    const mat = sleeveMat(this.assets, color);
+    for (const m of this.armMeshes) if ((m.metadata as { matKey?: string } | null)?.matKey === 'uniform') m.material = mat;
+    if (accent) {
+      this.accentColor = accent;
+      const am = accentMat(this.assets, accent);
+      for (const m of this.armMeshes) if ((m.metadata as { matKey?: string } | null)?.matKey === 'accent') m.material = am;
+    }
+  }
+
+  // ================================================================ weapons
+
+  /** Sets the primary/secondary weapons (rebuilds only what changed; camo-only changes are cheap). */
+  setWeapons(primary: ViewModelWeapon | null, secondary: ViewModelWeapon | null): void {
+    const specs = [primary, secondary] as const;
+    for (const i of [0, 1] as const) {
+      const spec = specs[i];
+      const cur = this.slots[i];
+      if (!spec) {
+        cur?.w.dispose();
+        this.slots[i] = null;
+        continue;
+      }
+      const key = specKey(spec);
+      if (cur && cur.key === key) {
+        if ((cur.spec.camo?.id ?? null) !== (spec.camo?.id ?? null)) cur.w.setCamo(spec.camo);
+        cur.spec = spec;
+        continue;
+      }
+      cur?.w.dispose();
+      const w = buildWeaponMesh(this.scene, spec.def, spec.attachments, spec.camo, this.assets, { viewmodel: true, lod: 0, layerMask: VIEWMODEL_LAYER });
+      for (const m of w.meshes) m.receiveShadows = true;
+      w.setEnabled(false);
+      this.slots[i] = { spec, key, w, ret: w.meshes.find((m) => (m.metadata as { layer?: string } | null)?.layer === 'ret') ?? null };
+    }
+    this.showSlot(this.shown, true);
+  }
+
+  /** Active (shown) weapon mesh. */
+  get weapon(): WeaponMesh | null {
+    return this.slots[this.shown]?.w ?? null;
+  }
+
+  private showSlot(i: 0 | 1, force = false): void {
+    if (!force && i === this.shown && this.slots[i]?.w.root.isEnabled()) return;
+    this.shown = i;
+    for (const j of [0, 1] as const) {
+      const s = this.slots[j];
+      if (!s) continue;
+      const on = j === i;
+      s.w.setEnabled(on && !this.hidden);
+      if (on) {
+        const w = s.w;
+        w.root.parent = this.recoilNode;
+        w.root.rotationQuaternion = Quaternion.Identity();
+        const L = w.layout;
+        // recoil pivot at the trigger hand; gunPivot origin = ADS eye point
+        this.recoilNode.position.set(L.gripR.x - L.sightEye.x, L.gripR.y - L.sightEye.y, L.gripR.z - L.sightEye.z);
+        w.root.position.set(-L.gripR.x, -L.gripR.y, -L.gripR.z);
+        // hip pivot: places the trigger hand at the hip hold
+        const hp = L.isHandgun ? HIP_HAND : HIP_LONG;
+        this.hipRot.set(hp.rx, hp.ry, hp.rz);
+        Quaternion.RotationYawPitchRollToRef(hp.ry, hp.rx, hp.rz, this.qA);
+        this.vA.set(L.gripR.x - L.sightEye.x, L.gripR.y - L.sightEye.y, L.gripR.z - L.sightEye.z);
+        this.vA.rotateByQuaternionToRef(this.qA, this.vB);
+        this.hipPivot.set(hp.x - this.vB.x, hp.y - this.vB.y, hp.z - this.vB.z);
+        this.cycleDur = clamp(60 / Math.max(1, s.spec.def.stats.rpm) * 0.85, 0.25, 0.95);
+        this.cycleT = -1;
+        this.seed = (this.seed * 16807) % 2147483647;
+      }
+    }
+  }
+
+  // ================================================================ events
+
+  /** Shot feedback (recoil kick, slide/bolt cycling). Returns world-aligned muzzle info (shared object). */
+  fire(intensity = 1): ViewModelShot {
+    const w = this.weapon;
+    const k = clamp(intensity, 0, 3) * (this.reduceMotion ? 0.6 : 1);
+    const ads = this.ads;
+    const vert = w ? clamp(w.def.stats.recoilVert, 0.2, 3) : 1;
+    const heavy = w?.def.class === 'sniper' || w?.def.class === 'shotgun' ? 1.6 : 1;
+    this.kickZ.impulse(-(0.55 + 0.25 * vert) * k * heavy * (1 - ads * 0.35));
+    this.kickRx.impulse(-(1.6 + 1.2 * vert) * k * heavy * (1 - ads * 0.6));
+    const r = sinNoise(this.t * 13.7, this.seed % 31);
+    this.kickRy.impulse(r * 0.9 * k * (1 - ads * 0.7));
+    this.kickRz.impulse((r * 1.6 + 0.5) * k * (1 - ads * 0.5));
+    if (w) {
+      if (w.actionKind === 'slide' || w.actionKind === 'side') this.slideKick = 1;
+      if (w.actionKind === 'bolt' || w.actionKind === 'pump') this.cycleT = 0;
+    }
+    return this.computeShot();
+  }
+
+  private computeShot(): ViewModelShot {
+    const s = this.shot;
+    const w = this.weapon;
+    s.slot = this.shown;
+    s.suppressed = w?.suppressed ?? false;
+    if (!w) {
+      this.worldCamera.getWorldMatrix().getTranslationToRef(s.pos);
+      return s;
+    }
+    s.muzzleNode = w.muzzle;
+    this.toWorldAligned(w.muzzle, 0, 0, 1, s.pos, s.dir);
+    this.toWorldAligned(w.eject, 1, 0.25, -0.15, s.ejectPos, s.ejectDir);
+    this.onShot?.(s);
+    return s;
+  }
+
+  /** Muzzle position/direction in world space, aligned with the world camera's projection. */
+  getMuzzleWorld(): { pos: Vector3; dir: Vector3 } {
+    const w = this.weapon;
+    if (w) this.toWorldAligned(w.muzzle, 0, 0, 1, this.shot.pos, this.shot.dir);
+    return { pos: this.shot.pos, dir: this.shot.dir };
+  }
+
+  getEjectWorld(): { pos: Vector3; dir: Vector3 } {
+    const w = this.weapon;
+    if (w) this.toWorldAligned(w.eject, 1, 0.25, -0.15, this.shot.ejectPos, this.shot.ejectDir);
+    return { pos: this.shot.ejectPos, dir: this.shot.ejectDir };
+  }
+
+  /** tan(half vertical FOV) of a camera. */
+  private tanHalfV(cam: Camera): number {
+    const t = Math.tan(cam.fov / 2);
+    if (cam.fovMode === Camera.FOVMODE_HORIZONTAL_FIXED) {
+      const aspect = this.scene.getEngine().getAspectRatio(cam) || 16 / 9;
+      return t / aspect;
+    }
+    return t;
+  }
+
+  /**
+   * Transforms a VM node point (+ local direction) into world space so that, seen through the WORLD
+   * camera, it lands where the VM camera draws it (camera-space x/y scaled by tanW/tanVM).
+   */
+  private toWorldAligned(node: TransformNode, dx: number, dy: number, dz: number, outPos: Vector3, outDir: Vector3): void {
+    node.computeWorldMatrix(true);
+    this.camera.computeWorldMatrix();
+    const camWorld = this.camera.getWorldMatrix();
+    camWorld.invertToRef(this.mA); // world → vm camera space
+    node.getWorldMatrix().multiplyToRef(this.mA, this.mB); // node in camera space
+    this.mB.getTranslationToRef(this.vA);
+    Vector3.TransformNormalFromFloatsToRef(dx, dy, dz, this.mB, this.vB);
+    const k = this.tanHalfV(this.worldCamera) / Math.max(1e-4, this.tanHalfV(this.camera));
+    // point + a second point along the direction, both projected-corrected
+    this.vC.copyFrom(this.vA).addInPlace(this.vB.normalize().scaleInPlace(0.5));
+    this.vA.x *= k;
+    this.vA.y *= k;
+    this.vC.x *= k;
+    this.vC.y *= k;
+    const wc = this.worldCamera.getWorldMatrix();
+    Vector3.TransformCoordinatesToRef(this.vA, wc, outPos);
+    Vector3.TransformCoordinatesToRef(this.vC, wc, this.vC);
+    this.vC.subtractToRef(outPos, outDir);
+    outDir.normalize();
+  }
+
+  /** Horizontal FOV (deg, same convention as gfx.fov) of the viewmodel camera. */
+  setFov(deg: number): void {
+    this.fovDeg = clamp(deg, 40, 110);
+  }
+
+  setReduceMotion(on: boolean): void {
+    this.reduceMotion = on;
+  }
+
+  getAdsInfo(): AdsInfo {
+    const w = this.weapon;
+    return {
+      reticle: w?.reticle ?? 'iron',
+      scoped: w?.scoped ?? false,
+      opticZoom: w?.opticZoom ?? null,
+      scopeOverlay: this.scopeHidden,
+    };
+  }
+
+  /** Draw calls of the viewmodel (arms + active weapon). */
+  drawCalls(): number {
+    if (this.hidden || this.scopeHidden) return 0;
+    let n = 0;
+    for (const m of this.armMeshes) if (m.isEnabled()) n++;
+    if (this.grenade?.isEnabled()) n++;
+    return n + (this.weapon?.drawCalls() ?? 0);
+  }
+
+  // ================================================================ update
+
+  update(dtMs: number, s: ViewModelInput): void {
+    if (this.disposed) return;
+    const dt = Math.min(0.1, Math.max(0, dtMs / 1000));
+    this.t += dt;
+    this.reduceMotion = s.reduceMotion;
+    this.updateMood();
+    const rm = s.reduceMotion ? 0.45 : 1;
+
+    // ---------------------------------------------------------- slot / switch / visibility
+    let lower = 0;
+    if (s.switchT !== null && s.switchT !== undefined) {
+      const st = clamp01(s.switchT);
+      if (st < 0.5) {
+        lower = smoothstep(0, 0.5, st);
+      } else {
+        if (this.shown !== s.activeSlot && this.slots[s.activeSlot]) this.showSlot(s.activeSlot);
+        lower = 1 - smoothstep(0.5, 1, st);
+      }
+    } else if (this.shown !== s.activeSlot && this.slots[s.activeSlot]) {
+      this.showSlot(s.activeSlot);
+    }
+    const w = this.weapon;
+    // scope overlay: hide the viewmodel at full ADS with a precision scope
+    const adsRaw = clamp01(s.adsT);
+    this.scopeHidden = !!w?.scoped && adsRaw > 0.9 && s.reloadT === null;
+    const hide = s.hidden || !w || this.scopeHidden;
+    if (hide !== this.hidden) {
+      this.hidden = hide;
+      this.root.setEnabled(!hide);
+      if (w) w.setEnabled(!hide);
+    }
+    // camera FOV: the player's viewmodel FOV at the hip, the sight's own framing at full ADS
+    const adsE = easeInOutCubic(adsRaw);
+    const tanHip = Math.tan(horizontalFovToVerticalRad(this.fovDeg) / 2);
+    const tanAds = Math.tan(horizontalFovToVerticalRad(ADS_VM_FOV) / 2) * (w?.layout.adsVmZoom ?? 0.88);
+    this.camera.fov = 2 * Math.atan(lerp(tanHip, tanAds, adsE));
+    if (hide || !w) return;
+
+    // ---------------------------------------------------------- smoothed state
+    const ads = easeInOutCubic(adsRaw);
+    this.ads = ads;
+    const moving = s.moveSpeed > 0.25;
+    this.sprintW = damp(this.sprintW, s.sprinting && moving && !s.sliding && s.reloadT === null ? 1 : 0, 9, dt);
+    this.slideW = damp(this.slideW, s.sliding ? 1 : 0, 10, dt);
+    this.crouchW = damp(this.crouchW, s.crouched ? 1 : 0, 8, dt);
+    this.proneW = damp(this.proneW, s.prone ? 1 : 0, 6, dt);
+    this.airW = damp(this.airW, s.airborne ? 1 : 0, 8, dt);
+    const ground = s.airborne ? 0 : 1;
+    this.bobW = damp(this.bobW, ground * clamp01(s.moveSpeed / 5.2), 8, dt);
+    const stride = s.sprinting ? 2.6 : s.prone ? 0.8 : s.crouched ? 1.3 : 1.7;
+    if (!s.airborne) this.phase = (this.phase + (s.moveSpeed * dt * Math.PI * 2) / stride) % (Math.PI * 4);
+    if (s.landed && s.landed > 1.2) this.landY.impulse(-clamp(s.landed, 0, 12) * 0.09 * rm);
+    this.landY.step(dt, 0);
+
+    // ---------------------------------------------------------- base pose (pivot = sight point)
+    const p = this.cur;
+    const hp = w.isHandgun ? HIP_HAND : HIP_LONG;
+    p.x = lerp(this.hipPivot.x, 0, ads);
+    p.y = lerp(this.hipPivot.y, 0, ads);
+    p.z = lerp(this.hipPivot.z, 0, ads);
+    p.rx = lerp(hp.rx, 0, ads);
+    p.ry = lerp(hp.ry, 0, ads);
+    p.rz = lerp(hp.rz, 0, ads);
+    const notAds = 1 - ads;
+    // stance offsets
+    addPose(p, pose(-0.006, -0.008, 0, 0.0, 0, 0.06), this.crouchW * notAds);
+    addPose(p, pose(0.0, -0.01, -0.01, -0.02, 0, 0.03), this.proneW * notAds);
+    // sprint / crawl
+    const crawl = this.proneW * clamp01(s.moveSpeed / 0.8) * notAds;
+    addPose(p, w.isHandgun ? SPRINT_HAND : SPRINT_LONG, Math.max(this.sprintW, crawl * 0.7) * notAds);
+    // slide: cant + lower
+    addPose(p, pose(-0.02, -0.03, -0.02, 0.08, -0.1, 0.35), this.slideW * notAds);
+    // airborne: weapon floats up slightly
+    addPose(p, pose(0, 0.012, 0, -0.05, 0, 0), this.airW * notAds);
+
+    // idle breathing (less when aiming)
+    const br = Math.sin(this.t * 1.55);
+    const breathA = (1 - 0.9 * ads) * rm;
+    p.y += br * 0.0028 * breathA;
+    p.rx += Math.sin(this.t * 1.55 + 0.7) * 0.006 * breathA;
+    p.ry += sinNoise(this.t * 0.35, 3) * 0.005 * breathA;
+    // walk/sprint bob (figure-8)
+    const bobAmp = this.bobW * (1 - 0.82 * ads) * rm * (1 + this.sprintW * 0.9);
+    p.x += Math.sin(this.phase * 0.5) * 0.012 * bobAmp;
+    p.y += -Math.abs(Math.cos(this.phase * 0.5)) * 0.012 * bobAmp + 0.006 * bobAmp;
+    p.rz += Math.sin(this.phase * 0.5) * 0.025 * bobAmp;
+    p.ry += Math.sin(this.phase * 0.5) * 0.012 * bobAmp;
+    // landing dip
+    p.y += this.landY.value * 0.06;
+    p.rx += this.landY.value * -0.25;
+
+    // look sway (lagging springs)
+    const inv = dt > 0 ? 1 / dt : 0;
+    const yawVel = clamp(s.lookDeltaYaw * inv, -12, 12);
+    const pitVel = clamp(s.lookDeltaPitch * inv, -12, 12);
+    const swayK = (1 - 0.75 * ads) * rm;
+    this.swayX.step(dt, -yawVel * 0.0065 * swayK);
+    this.swayY.step(dt, -pitVel * 0.0055 * swayK);
+    this.swayRoll.step(dt, -yawVel * 0.02 * swayK);
+    p.x += this.swayX.value;
+    p.y += this.swayY.value;
+    p.ry += this.swayX.value * 0.8;
+    p.rx += this.swayY.value * -0.9;
+    p.rz += this.swayRoll.value;
+
+    // Aiming: whatever the sway / bob does, it turns AROUND the sight picture. The front post tip
+    // stays on the screen centre (that is where the bullet goes); optics keep a little lens play
+    // because their reticle is collimated (alignReticle).
+    const aimK = ads * ads * (w.layout.lens ? 0.7 : 1);
+    if (aimK > 0.001) {
+      const L = w.layout;
+      Quaternion.RotationYawPitchRollToRef(p.ry, p.rx, p.rz, this.qA);
+      this.vA.set(L.aimPoint.x - L.sightEye.x, L.aimPoint.y - L.sightEye.y, L.aimPoint.z - L.sightEye.z);
+      this.vA.rotateByQuaternionToRef(this.qA, this.vB);
+      p.x -= (p.x + this.vB.x) * aimK;
+      p.y -= (p.y + this.vB.y) * aimK;
+    }
+
+    // ---------------------------------------------------------- one-shot actions
+    let magW = 0; // left hand → magazine
+    let actLW = 0; // left hand → action
+    let actRW = 0; // right hand → action (bolt)
+    let freeL = 0; // left hand free (throw)
+    let relW = 0; // reload pose weight
+    let actionT = 0;
+    let magOff: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+    const pumpGun = w.actionKind === 'pump';
+
+    // reload
+    if (s.reloadT !== null && s.reloadT !== undefined) {
+      const r = this.reloadAnim(w, clamp01(s.reloadT), s.reloadEmpty);
+      addPose(p, r.pose, 1);
+      magW = r.magW;
+      relW = window01(clamp01(s.reloadT), 0, 0.14, 0.86, 1);
+      actLW = r.actLW;
+      actRW = r.actRW;
+      actionT = r.actionT;
+      magOff = r.mag;
+      this.cycleT = -1;
+    }
+    // bolt / pump cycling after a shot
+    if (this.cycleT >= 0) {
+      this.cycleT += dt / this.cycleDur;
+      const c = this.cycleT;
+      if (c >= 1) this.cycleT = -1;
+      else {
+        const start = 0.15;
+        const ct = clamp01((c - start) / (1 - start));
+        if (w.actionKind === 'bolt') {
+          actRW = window01(c, 0.0, 0.18, 0.82, 1);
+          actionT = ct < 0.5 ? smoothstep(0, 0.45, ct) : 1 - smoothstep(0.55, 1, ct);
+          addPose(p, pose(-0.01, -0.01, 0, 0.04, 0.05, 0.12), window01(c, 0, 0.15, 0.85, 1) * (1 - ads * 0.6));
+        } else {
+          actionT = bump(ct, 0, 1);
+          addPose(p, pose(0, -0.004, 0.0, 0.04, 0, -0.04), bump(c, 0, 1) * (1 - ads * 0.5));
+        }
+      }
+    }
+    // slide / AK charging handle reciprocation on fire
+    if (this.slideKick > 0) {
+      actionT = Math.max(actionT, this.slideKick > 0.5 ? (1 - this.slideKick) * 2 : this.slideKick * 2);
+      this.slideKick = Math.max(0, this.slideKick - dt * 16);
+    }
+    // inspect
+    if (s.inspectT !== null && s.inspectT !== undefined) {
+      const it = clamp01(s.inspectT);
+      const a = window01(it, 0.02, 0.18, 0.82, 0.98);
+      const flip = window01(it, 0.4, 0.55, 0.72, 0.84);
+      addPose(p, pose(-0.075, 0.03, 0.03, -0.12, 0.75, -0.55), a * notAds);
+      addPose(p, pose(0.02, 0.01, 0.0, 0.1, -0.2, 1.55), flip * notAds);
+      if (w.actionKind !== 'pump') actLW = Math.max(actLW, window01(it, 0.86, 0.9, 0.95, 0.99) * 0); // keep hand on gun
+    }
+    // melee (weapon bash)
+    if (s.meleeT !== null && s.meleeT !== undefined) {
+      const m = clamp01(s.meleeT);
+      const wind = window01(m, 0.0, 0.18, 0.18, 0.32);
+      const hit = window01(m, 0.2, 0.32, 0.48, 0.85);
+      addPose(p, pose(0.05, -0.02, -0.06, 0.1, 0.35, -0.35), wind);
+      addPose(p, pose(-0.12, 0.02, 0.16, -0.05, -0.6, 0.55), hit);
+    }
+    // grenade throw (left arm), weapon lowered to the right
+    let throwPos: Vector3 | null = null;
+    if (s.throwT !== null && s.throwT !== undefined) {
+      const g = clamp01(s.throwT);
+      freeL = window01(g, 0.0, 0.12, 0.8, 0.95);
+      addPose(p, pose(0.04, -0.08, -0.03, 0.5, 0.25, -0.35), window01(g, 0, 0.12, 0.75, 0.95) * notAds);
+      // left hand path: under view → wind up high back-left → throw forward → follow through
+      const wind = smoothstep(0.08, 0.3, g);
+      const thr = smoothstep(0.32, 0.46, g);
+      const x = lerp(lerp(-0.15, -0.3, wind), -0.02, thr);
+      const y = lerp(lerp(-0.35, 0.02, wind), -0.1, thr);
+      const z = lerp(lerp(0.25, -0.02, wind), 0.6, thr);
+      throwPos = this.vC.set(x, y, z);
+      if (this.grenade) this.grenade.setEnabled(g > 0.06 && g < 0.42);
+    } else if (this.grenade?.isEnabled()) {
+      this.grenade.setEnabled(false);
+    }
+    // switch lowering
+    if (lower > 0) addPose(p, pose(0.02, -0.32, -0.05, 0.9, -0.2, 0.3), easeInOutCubic(lower));
+
+    // recoil springs
+    this.kickZ.step(dt, 0);
+    this.kickRx.step(dt, 0);
+    this.kickRy.step(dt, 0);
+    this.kickRz.step(dt, 0);
+    const recoilScale = 0.01;
+    this.recoilNode.position.z = w.layout.gripR.z - w.layout.sightEye.z + this.kickZ.value * 0.06;
+    Quaternion.RotationYawPitchRollToRef(this.kickRy.value * recoilScale, this.kickRx.value * recoilScale * 1.6, this.kickRz.value * recoilScale, this.recoilNode.rotationQuaternion as Quaternion);
+
+    // apply pose
+    this.gunPivot.position.set(p.x, p.y, p.z);
+    Quaternion.RotationYawPitchRollToRef(p.ry, p.rx, p.rz, this.gunPivot.rotationQuaternion as Quaternion);
+    const hg = w.isHandgun ? 1 : 0;
+    // shoulders follow the gun's translation partially (keeps the arms attached); handguns are held
+    // with nearly straight arms, so the forearms stay in line with the hands and low in the view
+    this.armsRoot.position.set((p.x - this.hipPivot.x) * 0.55, (p.y - this.hipPivot.y) * 0.5 - hg * 0.15 * ads - 0.16 * relW, (p.z - this.hipPivot.z) * 0.5 - hg * (0.24 - 0.06 * ads) * (1 - relW));
+    // aiming a handgun: elbows out, so the forearms leave the lower centre of the screen free
+    this.rig.node('upperArmR').position.x = 0.2 + hg * 0.16 * ads + 0.14 * relW;
+    this.rig.node('upperArmL').position.x = -0.12 - hg * 0.14 * ads;
+
+    // weapon parts
+    w.setActionT(actionT);
+    w.setMagOffset(magOff[0], magOff[1], magOff[2], magOff[3], magOff[4]);
+    if (w.laserBeam || w.flashlight) w.setLightsEnabled(true);
+
+    // ---------------------------------------------------------- arms IK
+    this.root.computeWorldMatrix(true);
+    this.gunPivot.computeWorldMatrix(true);
+    this.recoilNode.computeWorldMatrix(true);
+    w.root.computeWorldMatrix(true);
+    this.alignReticle(w, ads);
+    this.armsRoot.computeWorldMatrix(true);
+    this.armsRoot.getWorldMatrix().invertToRef(this.mD); // world → arms space
+    // right hand
+    this.anchorInArms(actRW > 0.001 ? w.actionHand : null, w.gripR, actRW, this.mC);
+    this.solveArm('R', this.mC);
+    // left hand
+    const leftBase = pumpGun ? w.actionHand : w.gripL;
+    if (freeL > 0.001 && throwPos) {
+      this.anchorInArms(null, leftBase, 0, this.mC);
+      this.mC.decompose(this.sc, this.qA, this.vA);
+      Quaternion.RotationYawPitchRollToRef(-0.3, -1.3, -0.2, this.qB);
+      Vector3.LerpToRef(this.vA, throwPos, freeL, this.vB);
+      Quaternion.SlerpToRef(this.qA, this.qB, freeL, this.qC);
+      Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vB, this.mC);
+    } else if (magW > 0.001) {
+      this.anchorInArms(w.magHand, leftBase, magW, this.mC);
+    } else if (actLW > 0.001) {
+      this.anchorInArms(w.actionHand, leftBase, actLW, this.mC);
+    } else {
+      this.anchorInArms(null, leftBase, 0, this.mC);
+    }
+    this.solveArm('L', this.mC);
+  }
+
+  /**
+   * Collimated reticle: at ADS the sprite slides inside the lens so that it stays on the camera axis
+   * (= the bullet direction) while the housing sways and kicks. Outside the window it disappears.
+   */
+  private alignReticle(w: WeaponMesh, ads: number): void {
+    const ret = this.slots[this.shown]?.ret;
+    const L = w.layout;
+    if (!ret || !L.lens) return;
+    if (ads < 0.02) {
+      ret.position.set(0, 0, 0);
+      ret.visibility = 1;
+      return;
+    }
+    // weapon space → viewmodel camera space (root is the identity under the camera)
+    this.root.getWorldMatrix().invertToRef(this.mA);
+    w.root.getWorldMatrix().multiplyToRef(this.mA, this.mB);
+    Vector3.TransformCoordinatesFromFloatsToRef(L.aimPoint.x, L.aimPoint.y, L.aimPoint.z, this.mB, this.vA);
+    this.mB.invertToRef(this.mB);
+    Vector3.TransformNormalFromFloatsToRef(-this.vA.x, -this.vA.y, 0, this.mB, this.vB);
+    const inside = Math.abs(this.vB.x) < L.lens.x && Math.abs(this.vB.y) < L.lens.y;
+    ret.position.set(this.vB.x * ads, this.vB.y * ads, this.vB.z * ads);
+    ret.visibility = inside ? 1 : 1 - ads;
+  }
+
+  /** Writes into `out` the arms-space matrix of `base` blended towards `other` by `t`. */
+  private anchorInArms(other: TransformNode | null, base: TransformNode, t: number, out: Matrix): void {
+    base.computeWorldMatrix(true);
+    base.getWorldMatrix().multiplyToRef(this.mD, out);
+    if (!other || t <= 0.001) return;
+    other.computeWorldMatrix(true);
+    other.getWorldMatrix().multiplyToRef(this.mD, this.mB);
+    out.decompose(this.sc, this.qA, this.vA);
+    this.mB.decompose(this.sc, this.qB, this.vB);
+    Vector3.LerpToRef(this.vA, this.vB, t, this.vA);
+    Quaternion.SlerpToRef(this.qA, this.qB, t, this.qC);
+    Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vA, out);
+  }
+
+  /** Two-bone IK in arms space towards the target wrist matrix, then wrist orientation. */
+  private solveArm(side: 'R' | 'L', target: Matrix): void {
+    const rig = this.rig;
+    const ua = rig.node(`upperArm${side}`);
+    const fa = rig.node(`foreArm${side}`);
+    const hand = rig.node(`hand${side}`);
+    target.getTranslationToRef(this.vA);
+    const res = solveTwoBone(ua.position, this.vA, side === 'R' ? this.poleR : this.poleL, UA, FA, ua.rotationQuaternion as Quaternion);
+    quatRotX(res.bend, fa.rotationQuaternion as Quaternion);
+    // forearm frame in arms space = (fa local) * (ua local)
+    Matrix.ComposeToRef(Vector3.OneReadOnly, ua.rotationQuaternion as Quaternion, ua.position, this.mA);
+    Matrix.ComposeToRef(Vector3.OneReadOnly, fa.rotationQuaternion as Quaternion, fa.position, this.mB);
+    this.mB.multiplyToRef(this.mA, this.mB);
+    this.mB.invertToRef(this.mB);
+    target.multiplyToRef(this.mB, this.mA);
+    this.mA.decompose(this.sc, hand.rotationQuaternion as Quaternion, this.vB);
+  }
+
+  /** Reload choreography per action/magazine type. */
+  private reloadAnim(
+    w: WeaponMesh,
+    t: number,
+    empty: boolean,
+  ): { pose: Pose; magW: number; actLW: number; actRW: number; actionT: number; mag: [number, number, number, number, number] } {
+    const o = this.tmpP;
+    o.x = o.y = o.z = o.rx = o.ry = o.rz = 0;
+    let magW = 0;
+    let actLW = 0;
+    let actRW = 0;
+    let actionT = 0;
+    const mag: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+    const kind = w.actionKind;
+    const L = w.layout;
+    const tilt = window01(t, 0.0, 0.14, 0.86, 1.0);
+    if (kind === 'pump' && L.magKind === 'tube') {
+      // shotgun: roll to show the loading port, feed shells one by one, pump if empty
+      addPose(o, pose(-0.02, 0.02, 0.0, -0.1, 0.12, -0.55), tilt);
+      const n = 4;
+      const feed = clamp01((t - 0.14) / 0.62);
+      magW = window01(t, 0.08, 0.16, 0.76, 0.84);
+      if (feed > 0 && feed < 1) {
+        const f = (feed * n) % 1;
+        const push = bump(f, 0.15, 0.95);
+        mag[0] = 0;
+        mag[1] = -0.09 * (1 - push);
+        mag[2] = -0.05 * (1 - push) + 0.05 * push;
+      }
+      if (empty) actionT = bump(clamp01((t - 0.82) / 0.13), 0, 1);
+      o.y += -0.006 * bump(t, 0.86, 0.92);
+      return { pose: o, magW, actLW, actRW, actionT, mag };
+    }
+    if (kind === 'cylinder') {
+      // revolver: swing out, eject (muzzle up), speed loader in, close
+      const open = smoothstep(0.06, 0.16, t) * (1 - smoothstep(0.74, 0.8, t));
+      actionT = open;
+      addPose(o, pose(-0.06, 0.03, -0.02, -0.25, 0.25, 0.6), tilt);
+      addPose(o, pose(0, 0.02, 0, -0.75, 0, 0), window01(t, 0.16, 0.24, 0.3, 0.38));
+      magW = window01(t, 0.3, 0.42, 0.66, 0.76);
+      const ins = smoothstep(0.42, 0.58, t);
+      const away = smoothstep(0.62, 0.72, t);
+      const cy = -L.magPivot.y;
+      const cz = -L.magPivot.z + 0.005;
+      if (t > 0.3 && t < 0.74) {
+        const below = 1 - ins;
+        mag[0] = lerp(-0.035, -0.06, below) - 0.03 * away;
+        mag[1] = lerp(cy, cy - 0.2, below) - 0.22 * away;
+        mag[2] = lerp(cz, cz - 0.05, below);
+      }
+      return { pose: o, magW, actLW, actRW, actionT, mag };
+    }
+    // box / curved / drum / pistol / belt magazines
+    const handgun = w.isHandgun;
+    addPose(o, handgun ? pose(-0.12, 0.05, 0.02, -0.3, 0.25, 0.3) : pose(-0.13, 0.05, 0.06, -0.22, 0.24, 0.4), tilt);
+    const cover = kind === 'cover';
+    if (cover) {
+      // LMG: open the feed cover, swap the box, close it
+      actLW = window01(t, 0.06, 0.14, 0.2, 0.26) + window01(t, 0.66, 0.72, 0.8, 0.86);
+      actionT = smoothstep(0.1, 0.2, t) * (1 - smoothstep(0.72, 0.8, t));
+      magW = window01(t, 0.24, 0.32, 0.6, 0.68);
+    } else {
+      magW = window01(t, 0.08, 0.2, 0.68, 0.78);
+    }
+    const out0 = cover ? 0.32 : 0.2;
+    const out1 = cover ? 0.42 : 0.38;
+    const in0 = cover ? 0.5 : 0.5;
+    const in1 = cover ? 0.62 : 0.66;
+    const o1 = smoothstep(out0, out1, t) * (1 - smoothstep(in0, in1, t));
+    if (handgun) {
+      // pistol mag drops free, new one comes from below
+      mag[1] = -0.16 * o1;
+      mag[2] = -0.01 * o1;
+      mag[3] = 0.25 * o1;
+    } else {
+      mag[0] = -0.04 * o1;
+      mag[1] = -0.17 * o1;
+      mag[2] = 0.03 * o1;
+      mag[3] = 0.45 * o1;
+      mag[4] = -0.35 * o1;
+    }
+    // slap
+    o.y += -0.01 * bump(t, in1 - 0.02, in1 + 0.06);
+    o.rx += 0.03 * bump(t, in1 - 0.02, in1 + 0.06);
+    if (empty && !cover) {
+      if (kind === 'bolt') {
+        actRW = window01(t, 0.72, 0.78, 0.9, 0.96);
+        const c = clamp01((t - 0.76) / 0.16);
+        actionT = c < 0.5 ? smoothstep(0, 0.45, c) : 1 - smoothstep(0.55, 1, c);
+      } else {
+        actLW = window01(t, 0.7, 0.76, 0.86, 0.92);
+        actionT = smoothstep(0.77, 0.82, t) * (1 - smoothstep(0.835, 0.85, t));
+        o.rz += 0.15 * window01(t, 0.7, 0.76, 0.86, 0.92);
+      }
+    }
+    return { pose: o, magW, actLW, actRW, actionT, mag };
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.beforeRender) this.scene.onAfterRenderObservable.remove(this.beforeRender);
+    for (const s of this.slots) s?.w.dispose();
+    this.slots = [null, null];
+    for (const m of this.armMeshes) m.dispose(false, false);
+    this.grenade?.dispose(false, false);
+    this.rig.dispose();
+    this.keyLight.dispose();
+    this.rimLight.dispose();
+    setSceneGlowCamera(this.scene, null);
+    this.root.dispose();
+    if (this.scene.activeCameras) {
+      const i = this.scene.activeCameras.indexOf(this.camera);
+      if (i >= 0) this.scene.activeCameras.splice(i, 1);
+      if (this.scene.activeCameras.length <= 1) this.scene.activeCameras = [];
+    }
+    if (this.scene.activeCamera === this.camera) this.scene.activeCamera = this.worldCamera;
+    this.camera.dispose();
+  }
+}

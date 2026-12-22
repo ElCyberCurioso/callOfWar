@@ -1,0 +1,10 @@
+{
+  "name": "ZERO FRONT",
+  "short_name": "ZERO FRONT",
+  "description": "Shooter multijugador original en el navegador",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#0d0f12",
+  "theme_color": "#0d0f12",
+  "icons": [{ "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

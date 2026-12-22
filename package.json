@@ -1,0 +1,40 @@
+{
+  "name": "zero-front",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "ZERO FRONT — shooter multijugador 3D en navegador",
+  "workspaces": [
+    "shared",
+    "client",
+    "server"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "npm run dev -w client",
+    "dev:server": "npm run dev:node -w server",
+    "dev:worker": "npm run dev -w server",
+    "start:server": "npm run start:node -w server",
+    "build": "npm run build -w client",
+    "build:server": "npm run build -w server",
+    "preview": "npm run preview -w client",
+    "typecheck": "tsc -p shared/tsconfig.json --noEmit && tsc -p server/tsconfig.json --noEmit && tsc -p client/tsconfig.json --noEmit && tsc -p tests/tsconfig.json --noEmit && tsc -p tests/e2e/tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test --project=chromium",
+    "test:load": "tsx tests/load/load-test.ts",
+    "test:e2e:edge": "playwright test --project=edge",
+    "test:e2e:firefox": "playwright test --project=firefox",
+    "test:e2e:all": "playwright test",
+    "test:e2e:report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

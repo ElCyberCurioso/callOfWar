@@ -1,0 +1,48 @@
+name: E2E · Playwright
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: E2E (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Firefox no se ha verificado nunca en local: de momento informa pero no bloquea.
+    continue-on-error: ${{ matrix.project == 'firefox' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Instalar dependencias
+        run: npm ci
+      - name: Instalar navegadores
+        run: npx playwright install --with-deps chromium firefox
+      - name: Pruebas E2E
+        # Sin GPU: playwright.config.ts activa WebGL por software (SwiftShader) cuando CI está definido.
+        run: npx playwright test --project=${{ matrix.project }}
+      - name: Subir informe
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: playwright-report-${{ matrix.project }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

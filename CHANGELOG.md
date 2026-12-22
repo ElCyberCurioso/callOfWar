@@ -1,0 +1,63 @@
+# CHANGELOG
+
+Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Fechas en AAAA-MM-DD.
+
+## [0.1.0] — Sin publicar (en desarrollo, 2026-12-22)
+
+### Añadido
+- **Monorepo** (npm workspaces): `shared`, `client`, `server`; contratos compartidos de contenido, mapas, juego y protocolo.
+- **`shared/src/content`**: 18 armas (7 clases), 23 accesorios, 12 ventajas, 8 habilidades, 10 rachas, 11 equipamientos, 10 modos,
+  hardcore, 10 mutadores, puntuación y 15 medallas, progresión (55 niveles, prestigio, 25 niveles de arma), 56 desafíos permanentes
+  más diarios/semanales, clases con presupuesto, bots, cosméticos (49 tests).
+- **`shared/src/sim`**: colisiones AABB con broadphase, movimiento FPS (sprint, deslizamiento, trepar, posturas), balística hitscan,
+  hitboxes, proyectiles y compensación de latencia (68 tests).
+- **`shared/src/maps`**: 6 mapas multijugador (FOUNDRY, SKYLINE, WHITEOUT, TERMINAL 09, MIRAGE, BLACK CURRENT) y campo de tiro,
+  con validación y análisis de alcanzabilidad (36 tests).
+- **`shared/src/game`**: `MatchSim` con los 10 modos, daño, equipamiento, habilidades, rachas, medallas, selección de aparición,
+  gestión de interés, killcam y bots con navegación A* (97 tests).
+- **`shared/src/room` y `shared/src/protocol`**: `RoomCore` (lobby, equipos, votación, revancha, reconexión, unión tardía), mensajes,
+  validación, saneado de texto, snapshots delta cuantizados y sincronización de reloj.
+- **`server/`**: Worker de Cloudflare, `RoomDO` (hibernación), `RegistryDO`, persistencia D1 (`migrations/0001_init.sql`), API HTTP,
+  servidor Node alternativo con `ws`; `MatchSim` real conectada mediante `simFactory.ts` (69 tests + 1 de integración con partida real).
+- **`client/src/audio`**: síntesis procedural y audio espacial (38 tests).
+- **`client/src/render`**: renderizado de mapas, props, efectos con pooling, entidades, 18 armas con accesorios, viewmodel, avatares y
+  escena de menú.
+- **`client/src/ui`, `core`, `settings`, `persistence`, `localization`, `progression`**: menús, lobby, armero, clases, HUD, ajustes,
+  perfil local (IndexedDB), localización es/en (41 tests).
+- **CI/CD**: workflows de GitHub Actions para GitHub Pages (cliente) y Cloudflare Workers (servidor, opcional con `CLOUDFLARE_DEPLOY`).
+- **Pruebas** de integración (servidor real) y de carga (`tests/load`).
+- **Documentación**: README, GAME_DESIGN, DEPLOYMENT, PERFORMANCE, ARCHITECTURE, LICENSES, docs de red, mapas y simulación.
+
+- **Cliente jugable**: red (WebSocket y Web Worker), predicción y reconciliación, interpolación, entrenamiento sin conexión y
+  partidas en sala.
+- **Campo de tiro** con dianas, estadísticas, 5 pruebas de habilidad y comparación de dos configuraciones.
+- **Killcam 3D, mejor jugada y espectador** (primera persona, tercera y cámara libre).
+- **Service Worker** (`client/sw`): arranque y entrenamiento sin servidor.
+- **Controles del anfitrión en partida y votaciones** propuestas por los jugadores (mapa, modo, reinicio, revancha, equilibrio).
+- **Social**: amigos y presencia, jugadores recientes, silenciar y bloquear.
+- **Torneos privados 1 contra 1** (con cuenta, una partida por cruce).
+- **Eventos según la fecha**: semana con modo destacado, desafío y recompensa; lista del día. `EVENT_XP_BONUS`.
+- **Dificultad de los bots** modificable en plena partida.
+- **Chat de voz WebRTC** opcional, apagado por defecto y sin STUN/TURN de serie.
+- Migración D1 `0002_social.sql` (prestigio, bloqueos, torneos, eventos, recompensas).
+- Contenido en inglés, equipamiento igualado, armas permitidas, subtítulos, colores del HUD, resolución, desenfoque de
+  movimiento, ping en el HUD, teclas 1-7 en mensajes rápidos.
+- Pruebas E2E con Playwright, workflow `e2e.yml` y script `npm run start:server`.
+
+### Cambiado
+- Retirada la opción WebGPU.
+
+### Corregido
+- Huecos de la auditoría contra la especificación (entre ellos: "todo desbloqueado" en sala, "Descargar progreso", nivel al
+  crear cuenta, efecto de Discreto sobre jugadores humanos, asistencia por reconocimiento, captura decisiva). Estado detallado en
+  [docs/SPEC_AUDIT.md](docs/SPEC_AUDIT.md).
+
+- Errores de WebGL en calidad Ultra: la oclusión ambiental (SSAO) usa ahora un búfer de geometría propio.
+- Tras un parón, el temporizador del servidor y el del modo sin conexión repetían ticks de la partida.
+- El servidor Node lee `.env`; `client-pages.yml` pasa `VITE_ICE_SERVERS`; la URL local de desarrollo ya no llega al build.
+- Una tecla o un disparo justo después de capturar el ratón se perdían, y Tab podía sacar el foco del juego.
+
+### Limitaciones conocidas
+- El retroceso lo aplica el cliente y el servidor no lo valida.
+- Sin despliegue real, sin prueba entre dos redes, Firefox sin probar, gama media y baja sin medir.
+- Sin fichero `LICENSE` del código.

@@ -1,0 +1,9 @@
+# Copiar a server/.dev.vars para `wrangler dev` (NO subir .dev.vars al repositorio).
+# En producción: npx wrangler secret put IP_SALT
+IP_SALT=cambia-esto-por-un-valor-aleatorio-largo
+# Opcional: sobrescribe los orígenes permitidos en local
+# ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+# Opcional: % de XP extra del modo destacado de la semana (0-100; por defecto 25)
+# EVENT_XP_BONUS=25
+# Opcional: URL pública ws(s):// si hay un proxy delante
+# PUBLIC_WS_URL=wss://juego.example.com
