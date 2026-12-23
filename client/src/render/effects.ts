@@ -504,7 +504,7 @@ export class EffectsManager {
     } else if (surf === 'wood') {
       this.chips(px, py, pz, nx, ny, nz, gy, this.n(8, 3), 0.55, 0.4, 0.25, 0.035);
       this.puff(this.dust, px, py, pz, nx, ny, nz, this.n(2, 1), 0.6, 0.5, 0.38, 0.45, 0.08, 0.45, 0.7);
-    } else if (surf === 'sand' || surf === 'dirt') {
+    } else if (surf === 'sand' || surf === 'dirt' || surf === 'gravel') {
       const sand = surf === 'sand';
       this.puff(this.dust, px, py, pz, nx, ny, nz, this.n(4, 2), sand ? 0.86 : 0.5, sand ? 0.74 : 0.42, sand ? 0.55 : 0.32, 0.7, 0.12, 0.75, 1.1);
       this.chips(px, py, pz, nx, ny, nz, gy, this.n(6, 2), sand ? 0.75 : 0.35, sand ? 0.63 : 0.28, sand ? 0.45 : 0.2, 0.03);

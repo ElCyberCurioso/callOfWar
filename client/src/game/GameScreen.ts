@@ -35,6 +35,7 @@ import { PF, type EntityState, type GameEvent, type KillcamData, type SelfState,
 import type { MapDef, ObjectivePoint } from '@zf/shared/types/map';
 import type { Vec3 } from '@zf/shared/types/math';
 import type { AudioEngine } from '../audio/audioEngine';
+import { occlusionBetween, probeAcoustics } from '../audio/acoustics';
 import { getAudioEngine, getGameEngine, adoptGameEngine, restoreMenuScene, whenSceneReady } from '../core/adapters';
 import type { ConnectionState } from '../core/services';
 import { getProfile, getSettings, stateEvents, updatePrefs } from '../core/state';
@@ -96,6 +97,8 @@ function prefsFrom(s: Settings): InputPrefs {
 
 /** Una partida normal hace cientos de dibujos por fotograma; por debajo de esto, pasado un rato, no se está viendo nada. */
 const MIN_DRAW_CALLS = 10;
+/** Cada cuánto se mira si el oyente está bajo techo (13 rayos). */
+const ACOUSTICS_MS = 250;
 const DRAW_CHECK_MS = 10_000;
 
 export class GameScreen {
@@ -233,6 +236,7 @@ export class GameScreen {
   viewFromYaw = 0;
   private exitReason: ExitReason = 'leave';
   private exiting = false;
+  private lastAcoustics = -Infinity;
   private eomTimer: ReturnType<typeof setInterval> | null = null;
   private readonly devInput: boolean;
 
@@ -264,8 +268,10 @@ export class GameScreen {
       this.audioRef = a;
       a.setAmbient(this.start.mapId);
       this.unsubs.push(a.onSoundEvent((e) => this.onSoundEvent(e.key, e.pos, e.category, e.loudness)));
-      a.setOcclusionProvider((from, to) => (this.world && !this.world.segmentClear(from, to, 'sight') ? 0.75 : 0));
+      a.setOcclusionProvider((from, to) => (this.world ? occlusionBetween(this.world, from, to) : 0));
+      a.setAcoustics({ indoor: 0, size: 1 });
       this.prepareWeaponAudio();
+      void a.preloadCommon();
       return a;
     }
     return null;
@@ -279,7 +285,7 @@ export class GameScreen {
       if (this.preparedWeapons.has(key)) return;
       this.preparedWeapons.add(key);
       const def = visualWeapon({ weaponId: id, attachments: [], camo: '' }).def;
-      void a.prepareWeapon(def.id, def.sound, { suppressed, distant: true }).catch(() => undefined);
+      void a.prepareWeapon(def.id, def.sound, { suppressed, distant: true, bolt: def.fireMode === 'bolt' });
     };
     if (this.lo) { add(this.lo.weaponIds[0], this.lo.suppressed[0]); add(this.lo.weaponIds[1], this.lo.suppressed[1]); }
     for (const r of this.session.roster.values()) { add(r.primary.weaponId, false); add(r.secondary.weaponId, false); }
@@ -342,7 +348,7 @@ export class GameScreen {
     if (mode?.requires.includes('bombSites')) { this.bombSites = this.map.objectives.bombSites; this.zones.setBombSites(this.bombSites); }
     try { this.effects.prewarm(); this.entities.prewarm(); } catch (e) { console.warn('[game] prewarm', e); }
     this.remotes = new RemotePlayers(scene, this.assets, this.world, this.session.roster, {
-      footstep: (surface, pos, sprint, loud) => this.audio()?.playFootstep(surface, pos, { sprint, volumeMult: loud }),
+      footstep: (surface, pos, gait, loud) => this.audio()?.playFootstep(surface, pos, { gait, volumeMult: loud }),
       slide: (surface, pos, loud) => this.audio()?.playSlide(surface, pos, false, loud),
       oneShot: (key, pos, loud) => this.audio()?.play3D(key, pos, { category: 'footstep', volume: loud }),
     });
@@ -1065,7 +1071,10 @@ export class GameScreen {
 
     // 7. audio
     const a = this.audio();
-    if (a) a.setListener(from, this.viewFromYaw, taken ? -cam.rotation.x : this.viewPitch);
+    if (a) {
+      a.setListener(from, this.viewFromYaw, taken ? -cam.rotation.x : this.viewPitch);
+      if (now - this.lastAcoustics > ACOUSTICS_MS) { this.lastAcoustics = now; a.setAcoustics(probeAcoustics(this.world, from)); }
+    }
 
     // 8. HUD
     if (this.self && !alive) this.overlays.updateDeath(this.self.respawnInMs);
@@ -1217,7 +1226,7 @@ export class GameScreen {
     this.input?.dispose();
     this.input = null;
     const a = this.audioRef;
-    if (a) { a.setOcclusionProvider(null); a.setAmbient(null); }
+    if (a) { a.setOcclusionProvider(null); a.setAmbient(null); a.setAcoustics(null); }
     if (this.ge) this.ge.setFrameCallback(null);
     // Cada módulo por separado: un fallo de carga a medias no debe impedir liberar el resto.
     const parts: Array<{ dispose(): void } | null | undefined> = [this.motionBlur, this.remotes, this.vm, this.effects, this.entities, this.zones, this.visual, this.assets, this.scene];

@@ -32,6 +32,10 @@ export const SURFACE_MODELS: Record<Exclude<SurfaceType, 'water'>, SurfaceModel>
     lp: 1000, hp: 70, decay: 0.065, thumpF: 75, thumpDecay: 0.09, thumpGain: 0.7,
     ring: [], ringBase: 0, ringDecay: 0, ringGain: 0, grit: 7, gritHp: 300, gritLp: 1800, gritGain: 0.22,
   },
+  gravel: {
+    lp: 4200, hp: 420, decay: 0.05, thumpF: 85, thumpDecay: 0.05, thumpGain: 0.4,
+    ring: [], ringBase: 0, ringDecay: 0, ringGain: 0, grit: 18, gritHp: 1100, gritLp: 6500, gritGain: 0.42,
+  },
   wood: {
     lp: 1900, hp: 140, decay: 0.032, thumpF: 165, thumpDecay: 0.065, thumpGain: 0.75,
     ring: [1, 1.7], ringBase: 330, ringDecay: 0.09, ringGain: 0.5, grit: 1, gritHp: 800, gritLp: 3000, gritGain: 0.15,
@@ -93,7 +97,7 @@ export function surfaceHit(buf: Float32Array, sr: number, rng: Rng, surface: Sur
     addPartials(buf, sr, t0, m.ringBase * j, m.ring, m.ringDecay * (0.8 + energy * 0.3), amp * m.ringGain * energy);
   }
   for (let g = 0; g < m.grit; g++) {
-    const gt = t0 + rng() * m.decay * 4 + (surface === 'snow' || surface === 'sand' ? rng() * 0.07 : 0);
+    const gt = t0 + rng() * m.decay * 4 + (surface === 'snow' || surface === 'sand' || surface === 'gravel' ? rng() * 0.07 : 0);
     const gdur = 0.004 + rng() * 0.01;
     addNoise(buf, sr, rng, {
       start: gt, dur: gdur * 4, decay: gdur, hp: m.gritHp * (0.8 + rng() * 0.5), lp: m.gritLp, gain: amp * m.gritGain * (0.4 + rng() * 0.6),

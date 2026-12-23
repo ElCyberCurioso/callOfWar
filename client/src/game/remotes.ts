@@ -14,6 +14,7 @@ import { PF } from '@zf/shared/types/game';
 import type { Vec3 } from '@zf/shared/types/math';
 import type { AssetManager } from '../engine/assets';
 import { PlayerAvatar, prepareSoldier, type AvatarState } from '../render/avatar';
+import type { Gait } from '../audio/synth/gear';
 import type { Relation } from '../render/entities';
 import { attachmentDefs, camoDef, weaponDef } from '../weapons/weaponInfo';
 import { landVolume, MoveSound, newMoveSoundState, stepMoveSounds, type MoveSoundState } from './moveSounds';
@@ -26,7 +27,7 @@ const DEATH_KEEP_MS = 3600;
 const PLAYER_HEIGHTS = [1.8, 1.2, 0.6] as const;
 
 export interface RemoteAudio {
-  footstep(surface: RayHit['surface'], pos: Vec3, sprint: boolean, loudness: number): void;
+  footstep(surface: RayHit['surface'], pos: Vec3, gait: Gait, loudness: number): void;
   slide(surface: RayHit['surface'], pos: Vec3, loudness: number): void;
   oneShot(key: 'jump' | 'land_soft' | 'land_hard', pos: Vec3, loudness: number): void;
 }
@@ -257,7 +258,7 @@ export class RemotePlayers {
           r.stepDist = 0;
           if (d2 < EARSHOT2) {
             const loud = st.sprinting ? 1 : p.stance === 0 ? 0.7 : p.stance === 1 ? 0.3 : 0.12;
-            this.audio.footstep(this.surfaceUnder(p.pos), p.pos, st.sprinting, loud * r.sounds.volume);
+            this.audio.footstep(this.surfaceUnder(p.pos), p.pos, st.sprinting ? 'sprint' : p.stance === 0 ? 'walk' : 'stealth', loud * r.sounds.volume);
           }
         }
       }

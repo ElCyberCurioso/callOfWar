@@ -108,6 +108,6 @@ export class PovView {
     const s = g.vm.fire(big ? 1.3 : 1);
     g.effects.muzzleFlash(s.pos, s.dir, { suppressed: s.suppressed, big });
     g.effects.tracer(s.pos, end);
-    g.audio()?.playWeaponShot(def.id, def.sound, origin, { self: true, suppressed: s.suppressed });
+    g.audio()?.playWeaponShot(def.id, def.sound, origin, { self: true, suppressed: s.suppressed, bolt: def.fireMode === 'bolt' });
   }
 }

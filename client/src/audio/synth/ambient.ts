@@ -1,14 +1,16 @@
 /** Bucles ambientales por mapa/clima. Mono, sin costuras (crossfade de cola con cabeza). */
-import type { AmbientId } from '../soundKeys';
+import type { AmbientDetail, AmbientId } from '../soundKeys';
 import {
   type F32,
   Biquad,
   TAU,
   addClick,
+  addEchoes,
   addNoise,
   addPartials,
   addTone,
   alloc,
+  fadeEdges,
   filterInPlace,
   hashSeed,
   makeLoop,
@@ -55,11 +57,13 @@ export function synthAmbient(sr: number, id: AmbientId, seed = 0): F32 {
   switch (id) {
     case 'foundry': {
       // Zumbido de red 50 Hz + armónicos, rumor de maquinaria y golpes metálicos lejanos.
-      for (const [f, g] of [[50, 0.5], [100, 0.4], [150, 0.18], [200, 0.1], [300, 0.05]] as const) {
+      for (const [f, g] of [[50, 0.06], [100, 0.09], [150, 0.06], [200, 0.05], [300, 0.03]] as const) {
         addTone(raw, sr, { start: 0, dur: total, f0: f, gain: g, decay: 0, attack: 0.001 });
       }
       modNoise(raw, rng, sr, [new Biquad('lp', 260, 0.7, sr), new Biquad('hp', 30, 0.7, sr)], 0.9, smoothNoiseTrack(n, sr, rng, 0.4), 0.5);
-      modNoise(raw, rng, sr, [new Biquad('bp', 1800, 1.0, sr)], 0.03, smoothNoiseTrack(n, sr, rng, 0.8));
+      // Viento entre las naves.
+      modNoise(raw, rng, sr, [new Biquad('bp', 520, 0.6, sr)], 0.3, smoothNoiseTrack(n, sr, rng, 0.25), 0.25);
+      modNoise(raw, rng, sr, [new Biquad('bp', 1800, 1.0, sr)], 0.06, smoothNoiseTrack(n, sr, rng, 0.8));
       // Prensa/martillo periódico (cada 4 s exacto: loop seamless por construcción de periodo)
       for (let k = 0; k < Math.ceil(total / 4); k++) {
         const t = 0.7 + k * 4 + (k % 2) * 0.0;
@@ -115,7 +119,7 @@ export function synthAmbient(sr: number, id: AmbientId, seed = 0): F32 {
     }
     case 'terminal': {
       // Zumbido de estación con eco, rumor lejano de trenes y goteos.
-      for (const [f, g] of [[60, 0.4], [120, 0.3], [180, 0.12], [240, 0.06]] as const) {
+      for (const [f, g] of [[60, 0.06], [120, 0.08], [180, 0.05], [240, 0.04]] as const) {
         addTone(raw, sr, { start: 0, dur: total, f0: f, gain: g, decay: 0, vib: [0.2, 0.002] });
       }
       addTone(raw, sr, { start: 0, dur: total, f0: 8000, gain: 0.004, decay: 0 }); // fluorescente
@@ -131,7 +135,7 @@ export function synthAmbient(sr: number, id: AmbientId, seed = 0): F32 {
         }
       }
       for (let i = 0; i < n; i++) raw[i] = (raw[i] ?? 0) + (rumble[i] ?? 0);
-      modNoise(raw, rng, sr, [new Biquad('lp', 400, 0.7, sr)], 0.15, smoothNoiseTrack(n, sr, rng, 0.3), 0.3);
+      modNoise(raw, rng, sr, [new Biquad('bp', 380, 0.6, sr)], 0.45, smoothNoiseTrack(n, sr, rng, 0.3), 0.3);
       for (let k = 0; k < 5; k++) {
         const t = rng() * total;
         addPartials(raw, sr, t, 1500 + rng() * 800, [1, 1.5], 0.04, 0.05, 0.2);
@@ -180,4 +184,89 @@ export function synthAmbient(sr: number, id: AmbientId, seed = 0): F32 {
   const out = makeLoop(raw, Math.round(XFADE * sr));
   normalize(out, 0.7);
   return out;
+}
+
+/** Interior: zumbido de red y de tubos fluorescentes, ventilación y un hilo de aire. Nunca hay silencio. */
+export function synthHum(sr: number, seed = 0): F32 {
+  const rng = makeRng(hashSeed('hum', seed));
+  const total = 8 + XFADE;
+  const raw = alloc(sr, total);
+  for (const [f, g] of [[50, 0.04], [100, 0.1], [200, 0.07], [300, 0.06], [400, 0.035], [700, 0.02]] as const) {
+    addTone(raw, sr, { start: 0, dur: total, f0: f, gain: g, decay: 0, attack: 0.001, vib: [0.13, 0.0008] });
+  }
+  modNoise(raw, rng, sr, [new Biquad('bp', 240, 0.8, sr)], 0.55, smoothNoiseTrack(raw.length, sr, rng, 0.5), 0.7);
+  modNoise(raw, rng, sr, [new Biquad('bp', 1500, 0.6, sr)], 0.09, smoothNoiseTrack(raw.length, sr, rng, 0.7), 0.5);
+  const out = makeLoop(raw, Math.round(XFADE * sr));
+  normalize(out, 0.7);
+  return out;
+}
+
+/** Sucesos sueltos y lejanos sobre el fondo: el motor los lanza al azar en una dirección cualquiera. */
+export function synthAmbientDetail(sr: number, id: AmbientDetail, seed = 0): F32 {
+  const rng = makeRng(hashSeed('amb', id, seed));
+  let buf: F32;
+  switch (id) {
+    case 'amb_bird': {
+      buf = alloc(sr, 1.6);
+      const base = 2300 + rng() * 1500;
+      const notes = 3 + Math.floor(rng() * 4);
+      for (let i = 0, t = 0.05; i < notes && t < 1.3; i++, t += 0.12 + rng() * 0.16) {
+        const f = base * (0.85 + rng() * 0.35);
+        addTone(buf, sr, { start: t, dur: 0.07 + rng() * 0.07, f0: f, f1: f * (0.75 + rng() * 0.6), gain: 0.5 + rng() * 0.4, attack: 0.012, decay: 0.08, vib: [28 + rng() * 25, 0.03] });
+      }
+      filterInPlace(buf, 'lp', 5200, 0.7, sr);
+      break;
+    }
+    case 'amb_gust': {
+      buf = alloc(sr, 4.5);
+      const f = new Biquad('bp', 500, 0.8, sr);
+      const w = smoothNoiseTrack(buf.length, sr, rng, 2.2);
+      for (let i = 0; i < buf.length; i++) {
+        const env = Math.sin((Math.PI * i) / buf.length) ** 2;
+        if ((i & 63) === 0) f.set(280 + env * 520 + (w[i] ?? 0) * 180, 0.9);
+        buf[i] = f.process(noise(rng)) * env * (0.6 + 0.4 * (w[i] ?? 0));
+      }
+      break;
+    }
+    case 'amb_city': {
+      // Sirena o claxon a varias manzanas: casi sin agudos y con ecos.
+      buf = alloc(sr, 5);
+      if (rng() < 0.55) {
+        for (let k = 0; k < 4; k++) {
+          const t = 0.1 + k * 1.05;
+          addTone(buf, sr, { start: t, dur: 0.52, f0: 620, f1: 940, gain: 0.4, decay: 0, attack: 0.05, wave: 'tri' });
+          addTone(buf, sr, { start: t + 0.52, dur: 0.52, f0: 940, f1: 620, gain: 0.4, decay: 0, attack: 0.02, wave: 'tri' });
+        }
+        for (let i = 0; i < buf.length; i++) buf[i] = (buf[i] ?? 0) * Math.sin((Math.PI * i) / buf.length);
+      } else {
+        const f = 330 + rng() * 110;
+        for (const t of [0.1, 0.75]) for (const r of [1, 1.26]) addTone(buf, sr, { start: t, dur: 0.4, f0: f * r, gain: 0.35, decay: 0, attack: 0.03, wave: 'saw' });
+      }
+      addEchoes(buf, sr, [[0.21, 0.5], [0.47, 0.35], [0.83, 0.2]]);
+      filterInPlace(buf, 'lp', 900, 0.7, sr);
+      filterInPlace(buf, 'lp', 1300, 0.7, sr);
+      break;
+    }
+    case 'amb_creak': {
+      // Estructura metálica dilatándose: fricción a tirones y un golpe final.
+      buf = alloc(sr, 1.8);
+      const f = 190 + rng() * 160;
+      for (let t = 0.05, gap = 0.05; t < 1.1; t += gap, gap = 0.018 + rng() * 0.05) {
+        addPartials(buf, sr, t, f * (1 + t * 0.25), [1, 2.3, 3.7], 0.03, 0.25 + rng() * 0.3, 0.16);
+      }
+      addPartials(buf, sr, 1.2, f * 0.8, [1, 2.76, 5.4], 0.12, 0.6, 0.55);
+      filterInPlace(buf, 'lp', 2400, 0.7, sr);
+      break;
+    }
+    case 'amb_drip': {
+      buf = alloc(sr, 0.9);
+      const f = 900 + rng() * 700;
+      addTone(buf, sr, { start: 0.01, dur: 0.06, f0: f, f1: f * 1.9, gain: 0.8, decay: 0.02, attack: 0.002 });
+      addEchoes(buf, sr, [[0.09, 0.4], [0.19, 0.25], [0.34, 0.14], [0.52, 0.07]]);
+      break;
+    }
+  }
+  fadeEdges(buf, sr, 4, 60);
+  normalize(buf, 0.8);
+  return buf;
 }

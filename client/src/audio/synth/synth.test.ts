@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { WeaponSoundSpec } from '@zf/shared/types/content';
 import { allSoundKeys, SURFACES } from '../soundKeys';
 import { hashSeed, makeLoop, makeRng, peakOf } from './dsp';
-import { gunshotDuration, synthGunshot } from './gunshot';
+import { synthAds, synthCasing, synthGear } from './gear';
+import { SHOT_LAYERS, gunshotDuration, layerDuration, layerGain, synthGunshot, synthShotLayer, type ShotLayer } from './gunshot';
+import { SPACES, synthImpulse } from './impulse';
 import { synthFootstep } from './movement';
 import { asChannels, buildRegistry } from './registry';
 
@@ -20,7 +22,7 @@ function differs(a: Float32Array, b: Float32Array): boolean {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return true;
   return false;
 }
-/** Brillo (energ�a de primera diferencia / energ�a) en los primeros `ms` ms. */
+/** Brillo (energía de primera diferencia / energía) en los primeros `ms` ms. */
 function brightness(a: Float32Array, ms: number): number {
   const n = Math.min(a.length, Math.round((SR * ms) / 1000));
   let d = 0;
@@ -60,66 +62,107 @@ describe('dsp', () => {
   });
 });
 
-describe('gunshot', () => {
+const layer = (kind: WeaponSoundSpec['kind'], l: ShotLayer, variant = 0): Float32Array => synthShotLayer(SR, spec(kind), l, { variant });
+
+describe('disparo', () => {
   for (const kind of KINDS) {
-    it(`${kind}: longitud, finito, pico<=1, determinista`, () => {
-      for (const [suppressed, distant] of [[false, false], [true, false], [false, true]] as const) {
-        const a = synthGunshot(SR, spec(kind), { variant: 1, suppressed, distant });
-        const b = synthGunshot(SR, spec(kind), { variant: 1, suppressed, distant });
-        expect(a.length).toBe(Math.max(1, Math.round(SR * gunshotDuration(spec(kind), suppressed, distant))));
+    it(`${kind}: cada capa mide lo previsto, es finita, no satura, varía y es determinista`, () => {
+      for (const l of SHOT_LAYERS) {
+        const a = layer(kind, l, 1);
+        expect(a.length, l).toBe(Math.max(1, Math.round(SR * layerDuration(spec(kind), l))));
+        expect(finite(a), l).toBe(true);
+        expect(peakOf(a), l).toBeLessThanOrEqual(1);
+        expect(peakOf(a), l).toBeGreaterThan(0.5);
+        expect(differs(a, layer(kind, l, 1)), l).toBe(false);
+        expect(differs(a, layer(kind, l, 2)), l).toBe(true);
+        expect(layerGain(spec(kind), l), l).toBeGreaterThan(0.05);
+      }
+    });
+    it(`${kind}: con silenciador y lejano`, () => {
+      for (const suppressed of [true, false]) {
+        const a = synthGunshot(SR, spec(kind), { variant: 1, suppressed });
+        expect(a.length).toBe(Math.max(1, Math.round(SR * gunshotDuration(spec(kind), suppressed))));
         expect(finite(a)).toBe(true);
         expect(peakOf(a)).toBeLessThanOrEqual(1);
         expect(peakOf(a)).toBeGreaterThan(0.5);
-        expect(differs(a, b)).toBe(false);
+        expect(differs(a, synthGunshot(SR, spec(kind), { variant: 1, suppressed }))).toBe(false);
+        expect(differs(a, synthGunshot(SR, spec(kind), { variant: 2, suppressed }))).toBe(true);
       }
-    });
-    it(`${kind}: variantes distintas`, () => {
-      const a = synthGunshot(SR, spec(kind), { variant: 0 });
-      const b = synthGunshot(SR, spec(kind), { variant: 1 });
-      expect(differs(a, b)).toBe(true);
     });
   }
 
-  it('las categorías suenan claramente distintas', () => {
-    const shots = new Map(KINDS.map((k) => [k, synthGunshot(SR, spec(k), { variant: 0 })]));
-    for (let i = 0; i < KINDS.length; i++) {
-      for (let j = i + 1; j < KINDS.length; j++) {
-        const a = shots.get(KINDS[i] as WeaponSoundSpec['kind']) as Float32Array;
-        const b = shots.get(KINDS[j] as WeaponSoundSpec['kind']) as Float32Array;
-        expect(differs(a, b)).toBe(true);
-      }
+  it('cada capa ocupa su sitio: golpe grave, chasquido agudo e instantáneo, mecanismo después', () => {
+    for (const kind of KINDS) {
+      expect(zcr(layer(kind, 'punch')), kind).toBeLessThan(zcr(layer(kind, 'crack')) * 0.5);
+      const crack = layer(kind, 'crack');
+      expect(rms(crack, 0, Math.round(SR * 0.004)), kind).toBeGreaterThan(rms(crack, Math.round(SR * 0.03), crack.length) * 5);
+      const mech = layer(kind, 'mech');
+      expect(rms(mech, 0, Math.round(SR * 0.002)), kind).toBeLessThan(peakOf(mech) * 0.3);
     }
-    const len = (k: WeaponSoundSpec['kind']): number => (shots.get(k) as Float32Array).length;
-    expect(len('sniper')).toBeGreaterThan(len('smg') * 2);
-    expect(len('magnum')).toBeGreaterThan(len('pistol'));
-    expect(zcr(shots.get('smg') as Float32Array)).toBeGreaterThan(zcr(shots.get('sniper') as Float32Array));
   });
 
-  it('suprimido: más sordo y corto; lejano: sin clic, más grave y largo', () => {
+  it('las colas: seca y corta en interior, larga y apagada a campo abierto', () => {
+    for (const kind of KINDS) {
+      const inside = layer(kind, 'tail_in');
+      const outside = layer(kind, 'tail_out');
+      expect(outside.length, kind).toBeGreaterThan(inside.length * 1.5);
+      expect(zcr(outside), kind).toBeLessThan(zcr(inside));
+    }
+  });
+
+  it('el cerrojo manual se oye entero después del disparo', () => {
+    const mech = synthShotLayer(SR, spec('sniper'), 'mech', { bolt: true });
+    expect(mech.length).toBeGreaterThan(layer('sniper', 'mech').length * 3);
+    expect(rms(mech, Math.round(SR * 0.44), Math.round(SR * 0.5))).toBeGreaterThan(rms(mech, 0, Math.round(SR * 0.25)) * 3);
+  });
+
+  it('las categorías suenan distintas', () => {
+    expect(layerDuration(spec('sniper'), 'tail_out')).toBeGreaterThan(layerDuration(spec('smg'), 'tail_out') * 1.5);
+    expect(zcr(layer('smg', 'punch'))).toBeGreaterThan(zcr(layer('sniper', 'punch')));
+  });
+
+  it('suprimido: más sordo que las capas normales; lejano: grave y sin ataque', () => {
     const s = spec('rifle');
-    const normal = synthGunshot(SR, s, { variant: 0 });
-    const sup = synthGunshot(SR, s, { variant: 0, suppressed: true });
-    const far = synthGunshot(SR, s, { variant: 0, distant: true });
-    expect(sup.length).toBeLessThan(normal.length);
-    expect(far.length).toBeGreaterThan(normal.length);
-    expect(brightness(sup, 30)).toBeLessThan(brightness(normal, 30));
-    expect(brightness(far, 100)).toBeLessThan(brightness(normal, 100));
-    // El lejano no tiene ataque abrupto: el pico no está en los primeros 0.3 ms.
-    const first = Math.round(SR * 0.0003);
-    expect(rms(far, 0, first + 1)).toBeLessThan(peakOf(far) * 0.5);
+    const sup = synthGunshot(SR, s, { suppressed: true });
+    const far = synthGunshot(SR, s);
+    expect(sup.length).toBeLessThan(far.length);
+    expect(brightness(sup, 30)).toBeLessThan(brightness(layer('rifle', 'crack'), 30));
+    expect(brightness(far, 100)).toBeLessThan(brightness(layer('rifle', 'punch'), 100));
+    expect(rms(far, 0, Math.round(SR * 0.0003) + 1)).toBeLessThan(peakOf(far) * 0.5);
   });
 
   it('punch y tail escalan', () => {
-    const lo = synthGunshot(SR, { kind: 'rifle', pitch: 1, punch: 0.1, tail: 0.1 });
-    const hi = synthGunshot(SR, { kind: 'rifle', pitch: 1, punch: 1, tail: 1 });
-    expect(hi.length).toBeGreaterThan(lo.length);
-    // Más energía de graves relativa -> menor ZCR global.
-    expect(zcr(hi)).toBeLessThan(zcr(lo));
+    const lo: WeaponSoundSpec = { kind: 'rifle', pitch: 1, punch: 0.1, tail: 0.1 };
+    const hi: WeaponSoundSpec = { kind: 'rifle', pitch: 1, punch: 1, tail: 1 };
+    expect(layerDuration(hi, 'tail_out')).toBeGreaterThan(layerDuration(lo, 'tail_out'));
+    expect(zcr(synthShotLayer(SR, hi, 'punch'))).toBeLessThan(zcr(synthShotLayer(SR, lo, 'punch')));
+  });
+});
+
+describe('equipo, vainas y reverberación', () => {
+  it('el roce crece con el ritmo y las vainas dependen del suelo', () => {
+    expect(synthGear(SR, 'sprint').length).toBeGreaterThan(0);
+    expect(differs(synthGear(SR, 'stealth'), synthGear(SR, 'sprint'))).toBe(true);
+    expect(differs(synthAds(SR, true), synthAds(SR, false))).toBe(true);
+    expect(zcr(synthCasing(SR, 'hard', false))).toBeGreaterThan(zcr(synthCasing(SR, 'soft', false)));
+    expect(zcr(synthCasing(SR, 'hard', true))).toBeLessThan(zcr(synthCasing(SR, 'hard', false)));
+  });
+  it('sala corta, nave más larga, campo abierto con el eco separado; estéreo sin repetir canal', () => {
+    const [room, hall, open] = SPACES.map((s) => synthImpulse(SR, s));
+    if (!room || !hall || !open) throw new Error('faltan espacios');
+    expect(room[0].length).toBeLessThan(hall[0].length);
+    expect(hall[0].length).toBeLessThan(open[0].length);
+    for (const ir of [room, hall, open]) {
+      expect(finite(ir[0]) && finite(ir[1])).toBe(true);
+      expect(differs(ir[0], ir[1])).toBe(true);
+    }
+    expect(rms(open[0], 0, Math.round(SR * 0.05))).toBeLessThan(peakOf(open[0]) * 0.02);
+    expect(zcr(open[0])).toBeLessThan(zcr(room[0]));
   });
 });
 
 describe('pasos', () => {
-  it('9 superficies x 4 variantes x (andar, correr) distinguibles', () => {
+  it('10 superficies x 4 variantes x (andar, correr) distinguibles', () => {
     const seen = new Set<string>();
     for (const s of SURFACES) {
       const vs: Float32Array[] = [];
@@ -181,7 +224,7 @@ describe('registro completo', () => {
     expect(seconds).toBeGreaterThanOrEqual(30);
     expect(seconds).toBeLessThanOrEqual(64);
     for (const d of reg.values()) {
-      if (d.key.startsWith('ambient_')) {
+      if (d.group === 'ambient' && d.loop) {
         const out = asChannels(d.generate(4000, 2));
         expect((out[0]?.length ?? 0) / 4000).toBeLessThanOrEqual(20);
       }

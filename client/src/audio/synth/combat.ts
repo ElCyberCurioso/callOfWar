@@ -5,17 +5,25 @@ import { surfaceHit } from './surfaces';
 
 export function synthImpact(sr: number, surface: SurfaceType, variant: number, seed = 0): F32 {
   const rng = makeRng(hashSeed('impact', surface, variant, seed));
-  const dur = surface === 'glass' ? 0.6 : surface === 'metal' ? 0.5 : surface === 'water' ? 0.4 : 0.3;
+  const dur = surface === 'glass' ? 0.6 : surface === 'metal' ? 0.62 : surface === 'water' ? 0.4 : surface === 'concrete' || surface === 'tile' ? 0.55 : 0.4;
   const buf = alloc(sr, dur);
   // Impacto seco más agudo que un paso.
   addClick(buf, sr, rng, 0, 0.8, 2500, 2);
   surfaceHit(buf, sr, rng, surface, 0, 1.0, 1.4);
   switch (surface) {
     case 'metal': {
-      // Rebote: "zing" descendente.
-      const f = 3600 + rng() * 1200;
-      addTone(buf, sr, { start: 0.002, dur: 0.35, f0: f, f1: f * 0.45, gain: 0.35, decay: 0.12, attack: 0.001 });
-      addTone(buf, sr, { start: 0.004, dur: 0.25, f0: f * 1.5, f1: f * 0.7, gain: 0.15, decay: 0.07 });
+      if (variant % 2 === 1) {
+        // Rebote: la bala deformada sale girando y silba, con el tono cayendo al alejarse.
+        const f = 2900 + rng() * 1500;
+        const spin = 38 + rng() * 30;
+        addTone(buf, sr, { start: 0.004, dur: 0.55, f0: f, f1: f * 0.42, gain: 0.34, decay: 0.2, attack: 0.012, vib: [spin, 0.03] });
+        addTone(buf, sr, { start: 0.004, dur: 0.45, f0: f * 1.51, f1: f * 0.66, gain: 0.14, decay: 0.13, attack: 0.012, vib: [spin, 0.045] });
+        addNoise(buf, sr, rng, { start: 0.004, dur: 0.4, decay: 0.12, bp: f, bpQ: 6, sweepTo: f * 0.45, gain: 0.3, attack: 0.01 });
+      } else {
+        // Se queda en la chapa: golpe sordo y plancha vibrando.
+        addPartials(buf, sr, 0, 310 + rng() * 140, [1, 1.59, 2.14, 2.92, 4.3], 0.13, 0.4, 0.55);
+        addNoise(buf, sr, rng, { start: 0, dur: 0.05, decay: 0.01, lp: 2600, hp: 200, gain: 0.7 });
+      }
       break;
     }
     case 'glass': {
@@ -30,14 +38,27 @@ export function synthImpact(sr: number, surface: SurfaceType, variant: number, s
     }
     case 'concrete':
     case 'tile':
-      for (let i = 0; i < 3; i++) {
-        addClick(buf, sr, rng, 0.01 + rng() * 0.12, 0.2 + rng() * 0.2, 3000 + rng() * 3000, 2);
+      // Chasquido de piedra, polvo que sale a presión y esquirlas que caen después.
+      addNoise(buf, sr, rng, { start: 0, dur: 0.05, decay: 0.009, bp: 2600, bpQ: 0.8, gain: 0.9 });
+      addNoise(buf, sr, rng, { start: 0.004, dur: 0.3, decay: 0.08, hp: 1600, lp: 6500, gain: 0.3, sweepTo: 2500 });
+      for (let i = 0; i < 9; i++) {
+        const t = 0.05 + rng() * 0.42;
+        addNoise(buf, sr, rng, { start: t, dur: 0.02, decay: 0.004, bp: 1700 + rng() * 3800, bpQ: 2.2, gain: (0.12 + rng() * 0.26) * (1 - t) });
       }
-      addNoise(buf, sr, rng, { start: 0.005, dur: 0.2, decay: 0.07, hp: 1800, lp: 6000, gain: 0.3 });
       break;
     case 'wood':
       addNoise(buf, sr, rng, { start: 0, dur: 0.12, decay: 0.03, bp: 1300, bpQ: 1.5, gain: 0.6 });
+      // Astillas: fibras que parten una detrás de otra.
+      for (let i = 0; i < 8; i++) {
+        const t = 0.006 + rng() * rng() * 0.2;
+        addNoise(buf, sr, rng, { start: t, dur: 0.016, decay: 0.003 + rng() * 0.003, bp: 1800 + rng() * 2600, bpQ: 1.8, gain: 0.3 + rng() * 0.45 });
+      }
       addTone(buf, sr, { start: 0, dur: 0.12, f0: 220, f1: 140, gain: 0.5, decay: 0.04 });
+      break;
+    case 'gravel':
+      for (let i = 0; i < 12; i++) {
+        addNoise(buf, sr, rng, { start: 0.01 + rng() * 0.3, dur: 0.02, decay: 0.004, bp: 1500 + rng() * 3000, bpQ: 1.8, gain: 0.15 + rng() * 0.3 });
+      }
       break;
     case 'dirt':
     case 'sand':
@@ -54,13 +75,15 @@ export function synthImpact(sr: number, surface: SurfaceType, variant: number, s
   return buf;
 }
 
-/** Golpe de bala en carne: thud húmedo. */
+/** Bala en un cuerpo con chaleco: palmada del tejido balístico, golpe sordo y fondo húmedo. */
 export function synthBodyHit(sr: number, seed = 0): F32 {
   const rng = makeRng(hashSeed('body', seed));
   const buf = alloc(sr, 0.28);
-  addTone(buf, sr, { start: 0, dur: 0.2, f0: 150, f1: 58, gain: 1.0, decay: 0.06, attack: 0.001 });
+  const j = 0.9 + rng() * 0.2;
+  addTone(buf, sr, { start: 0, dur: 0.2, f0: 150 * j, f1: 58 * j, gain: 1.0, decay: 0.055, attack: 0.001 });
   addNoise(buf, sr, rng, { start: 0, dur: 0.12, decay: 0.03, lp: 900, hp: 80, gain: 0.8 });
-  addNoise(buf, sr, rng, { start: 0.0, dur: 0.1, decay: 0.02, bp: 2200, bpQ: 0.8, gain: 0.3 });
+  addNoise(buf, sr, rng, { start: 0, dur: 0.05, decay: 0.009, bp: 1500 * j, bpQ: 0.7, gain: 0.75 });
+  addNoise(buf, sr, rng, { start: 0.012 + rng() * 0.01, dur: 0.12, decay: 0.03, bp: 520 * j, bpQ: 1.6, sweepTo: 260, gain: 0.45, attack: 0.006 });
   addClick(buf, sr, rng, 0, 0.3, 1800, 2);
   fadeEdges(buf, sr, 0.3, 15);
   softClip(buf, 1.4);

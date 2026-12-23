@@ -17,7 +17,7 @@ El juego está implementado y probado **en local**. No está desplegado ni se ha
 | Service Worker | ✅ | Arranque y entrenamiento sin servidor, actualización de versión |
 | Miras y rendimiento | ✅ con pendientes | Contraste muy bajo de los enemigos en puntos sueltos de todos los mapas (diferencia de luminancia < 1) |
 | Acabado realista | ✅ con pendientes | [docs/VISUALS.md](docs/VISUALS.md). Pendiente: medir en gráficas integradas; plantas planas de lejos; caras simples |
-| Workflows de GitHub Actions | 🟡 | Primer push: servidor ✅ (despliegue omitido), Pages ❌ (Pages sin activar en el repositorio), E2E ❌. Causa en Chromium: los equipos sin tarjeta gráfica empezaban con calidad media (2–3 fps). Corregido y probado en local imitando ese entorno; falta confirmarlo en GitHub |
+| Workflows de GitHub Actions | 🟡 | Servidor ✅ (despliegue omitido); E2E ✅ en Chromium, Firefox sin investigar; Pages ❌ (falta activar Pages en los ajustes del repositorio) |
 
 ## Pruebas realizadas (2026-12-22)
 
@@ -25,11 +25,11 @@ El juego está implementado y probado **en local**. No está desplegado ni se ha
 |---|---|
 | `npm ci` y `npm run build` en una copia limpia | ✅, 0 vulnerabilidades en `npm audit` |
 | `npm run typecheck` | ✅ |
-| `npm test` (unitarias e integración) | ✅ 678/678 |
+| `npm test` (unitarias e integración) | ✅ 692/692 |
 | E2E Edge | ✅ 48/48 (antes de los últimos cambios: texturas de soldados, arreglo de los shaders) |
-| E2E Chromium | ✅ 50/50 |
+| E2E Chromium | ✅ 51/51 |
 | E2E Firefox en local | No ejecutado |
-| E2E en CI (GPU por software) | 🟡 Corregido para Chromium y probado en local (4 núcleos, sin tarjeta gráfica); Firefox sin investigar |
+| E2E en CI (GPU por software) | ✅ Chromium (commit b9b1f09); Firefox sin investigar |
 
 Rendimiento, red y carga: [PERFORMANCE.md](PERFORMANCE.md) y [docs/NETWORKING.md](docs/NETWORKING.md).
 
@@ -50,6 +50,7 @@ Rendimiento, red y carga: [PERFORMANCE.md](PERFORMANCE.md) y [docs/NETWORKING.md
 - El mapa táctico de las rachas no tiene prueba E2E (hay que ganarse una racha para abrirlo).
 - Un fallo aislado en Edge al disparar sin conexión (primera pasada) no se ha explicado; no se ha repetido desde entonces.
 - Los letreros dentro de los mapas están solo en español.
+- El sonido se ha ajustado con medidas (nivel, espectro, saturación), no de oído: falta una escucha humana.
 - Las pruebas de red miden tiempos: con el equipo muy cargado podrían fallar.
 
 ## Siguiente tarea

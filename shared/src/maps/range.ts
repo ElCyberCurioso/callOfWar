@@ -31,7 +31,7 @@ const MARKS = [10, 25, 50, 75] as const;
 const TARGET_Y = 1.35;
 
 const MATERIALS = palette({
-  range_floor: mat('#8c7a5c', 'dirt', { tile: 4 }),
+  range_floor: mat('#8c7a5c', 'dirt', { tile: 4, surface: 'gravel' }),
   shooter_floor: mat('#7d8288', 'concrete', { tile: 2 }),
   wall: mat('#9a9488', 'concrete', { tile: 3 }),
   berm: mat('#6e5a40', 'dirt', { tile: 4 }),

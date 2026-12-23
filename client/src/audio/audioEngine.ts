@@ -5,10 +5,14 @@
 import type { WeaponSoundSpec } from '@zf/shared/types/content';
 import type { Vec3 } from '@zf/shared/types/math';
 import type { SurfaceType } from '@zf/shared/types/map';
-import { SFX_RATE, asChannels, getRegistry, type SynthDef } from './synth/registry';
-import { synthGunshot } from './synth/gunshot';
-import { hashSeed } from './synth/dsp';
-import { type SoundCategory, type SoundKey, resolveAmbient, slideFamilyOf, stepKey } from './soundKeys';
+import { getRegistry, type SynthDef } from './synth/registry';
+import { SHOT_LAYERS, layerGain } from './synth/gunshot';
+import { SPACES, type Space } from './synth/impulse';
+import { jobId, renderJob, type Rendered, type ShotPart, type SynthJob } from './synth/render';
+import { SynthClient } from './synthClient';
+import type { Gait } from './synth/gear';
+import type { Acoustics } from './acoustics';
+import { AMBIENT_EVENTS, type AmbientId, type SoundCategory, type SoundKey, casingKey, resolveAmbient, slideFamilyOf, stepKey } from './soundKeys';
 import {
   SPATIAL_PROFILES,
   distanceBetween,
@@ -16,7 +20,9 @@ import {
   isAudible,
   loudnessAt,
   lowpassCutoff,
+  nearBlend,
   occlusionGain,
+  reverbSend,
   toAudioSpace,
 } from './spatial';
 import { VoicePool } from './voicePool';
@@ -39,6 +45,8 @@ export interface Play2DOptions {
   pan?: number;
   /** Retardo de inicio (s). */
   delay?: number;
+  /** Paso bajo (Hz) para apagar el sonido. */
+  muffle?: number;
 }
 
 export interface Play3DOptions {
@@ -58,11 +66,19 @@ export interface ShotOptions {
   suppressed?: boolean;
   /** Distancia en m (si se omite se calcula con el oyente). */
   distance?: number;
+  /** Quién dispara: su cola anterior se apaga al volver a disparar. */
+  shooter?: number | string;
+  /** Cerrojo manual: se oye el ciclo completo tras el disparo. */
+  bolt?: boolean;
+  /** 0 al aire libre .. 1 bajo techo, donde está el que dispara (por defecto, donde está el oyente). */
+  indoor?: number;
 }
 
 export interface FootstepOptions {
   self?: boolean;
   sprint?: boolean;
+  /** Ritmo: decide el roce del equipo y cuánto se apaga el paso (por defecto según `sprint`). */
+  gait?: Gait;
   /** Multiplicador (perk "Discreto" < 1). */
   volumeMult?: number;
 }
@@ -77,9 +93,22 @@ export interface SoundEvent {
 
 export type OcclusionProvider = (from: Vec3, to: Vec3) => number;
 
-const NOOP_HANDLE: SoundHandle = { stop: () => undefined, setPosition: () => undefined };
-const DISTANT_SHOT_METERS = 70;
-const SHOT_VARIANTS = 3;
+const NOOP_HANDLE: SoundHandle & { fadeTail(): void } = { stop: () => undefined, setPosition: () => undefined, fadeTail: () => undefined };
+/** Variantes por capa: las colas se parecen más entre sí y ocupan más. */
+const NEAR_VARIANTS = 4;
+const TAIL_VARIANTS = 3;
+/** Más allá, el mecanismo del arma ajena y el roce del equipo no se oyen. */
+const DETAIL_METERS = 14;
+const SPEED_OF_SOUND = 343;
+const MAX_SHOT_DELAY = 0.35;
+/** Paso con sigilo: sin el chasquido de la suela; el propio, además, más bajo (el ajeno conserva el nivel que da ventaja al que escucha). */
+const STEALTH_VOLUME = 0.5;
+const STEALTH_MUFFLE = 1500;
+const SPACE_LEVEL: Record<Space, number> = { room: 0.5, hall: 0.6, open: 0.4 };
+const shotVariants = (p: ShotPart): number => (p === 'd' || isTail(p) ? TAIL_VARIANTS : NEAR_VARIANTS);
+const isTail = (l: ShotPart): boolean => l === 'tail_in' || l === 'tail_out';
+/** Valor al azar en ±1. */
+const spread = (): number => Math.random() * 2 - 1;
 const MAX_WEAPONS_CACHED = 24;
 const HRTF_CATEGORIES: ReadonlySet<SoundCategory> = new Set(['gunshot', 'footstep', 'impact', 'voice']);
 
@@ -89,9 +118,23 @@ interface Slot {
   key: string;
 }
 
+/** Un buffer dentro de una voz: una voz puede sonar en varias capas a la vez. */
+interface Part {
+  buf: AudioBuffer;
+  gain: number;
+  rate: number;
+  delay?: number;
+  tail?: boolean;
+}
+
+interface VoiceHandle extends SoundHandle {
+  /** Apaga solo la cola (el arma ha vuelto a disparar). */
+  fadeTail(): void;
+}
+
 interface WeaponEntry {
   sig: string;
-  keys: string[];
+  keys: Set<string>;
 }
 
 export class AudioEngine {
@@ -102,6 +145,9 @@ export class AudioEngine {
   private readonly registry = getRegistry();
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly weapons = new Map<string, WeaponEntry>();
+  private readonly synth = new SynthClient();
+  /** Encargos en marcha, para no pedir dos veces lo mismo. */
+  private readonly pending = new Map<string, Promise<void>>();
   private readonly pool = new VoicePool<{ stop: () => void }>(32);
   private readonly listeners = new Set<(e: SoundEvent) => void>();
   private readonly lastVariant = new Map<string, number>();
@@ -111,7 +157,16 @@ export class AudioEngine {
   private occlusionProvider: OcclusionProvider | null = null;
   private ambientSlot: Slot | null = null;
   private ambientId: string | null = null;
+  private humSlot: Slot | null = null;
   private thunderTimer: ReturnType<typeof setTimeout> | null = null;
+  private detailTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Ambiente exterior: dentro de un edificio se oye bajo y apagado. */
+  private outdoor: { input: AudioNode; lp: BiquadFilterNode; gain: GainNode } | null = null;
+  private humGain: GainNode | null = null;
+  private reverbIn: GainNode | null = null;
+  private readonly spaces = new Map<Space, GainNode>();
+  private env: Acoustics | null = null;
+  private readonly lastShot = new Map<string, VoiceHandle>();
   private musicSlot: Slot | null = null;
   private musicId: string | null = null;
   private visibilityHandler: (() => void) | null = null;
@@ -153,6 +208,19 @@ export class AudioEngine {
       g.connect(master);
       this.buses[name] = g;
     }
+    // El retumbo del viento apenas se oye, pero gastaba el margen del compresor: fuera.
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 95;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 18000;
+    const out = ctx.createGain();
+    hp.connect(lp).connect(out).connect(this.buses.ambient);
+    this.outdoor = { input: hp, lp, gain: out };
+    this.humGain = ctx.createGain();
+    this.humGain.gain.value = 0;
+    this.humGain.connect(this.buses.ambient);
     this.applyVolumes();
     this.applyListener(true);
     if (autoSuspendOnHidden && typeof document !== 'undefined') {
@@ -206,16 +274,27 @@ export class AudioEngine {
     this.disposed = true;
     if (this.thunderTimer) clearTimeout(this.thunderTimer);
     this.thunderTimer = null;
+    if (this.detailTimer) clearTimeout(this.detailTimer);
+    this.detailTimer = null;
     if (this.visibilityHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityHandler);
     }
     this.visibilityHandler = null;
+    this.synth.dispose();
+    this.pending.clear();
     for (const v of [...this.pool.values()]) v.handle.stop();
     this.pool.clear();
     this.listeners.clear();
     this.buffers.clear();
     this.weapons.clear();
+    this.lastShot.clear();
+    this.spaces.clear();
+    this.reverbIn = null;
+    this.outdoor = null;
+    this.humGain = null;
+    this.env = null;
     this.ambientSlot = null;
+    this.humSlot = null;
     this.musicSlot = null;
     this.ambientId = null;
     this.musicId = null;
@@ -260,6 +339,39 @@ export class AudioEngine {
     this.occlusionProvider = fn;
   }
 
+  /** Dónde está el oyente: reparte la reverberación y el ambiente. `null` = sin reverberación (menús). */
+  setAcoustics(env: Acoustics | null): void {
+    this.env = env;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (env && !this.reverbIn) this.buildReverb(ctx);
+    const indoor = env?.indoor ?? 0;
+    const size = env?.size ?? 0;
+    const glide = (p: AudioParam, v: number): void => { p.setTargetAtTime(v, ctx.currentTime, 0.25); };
+    const weight: Record<Space, number> = { room: indoor * (1 - size), hall: indoor * size, open: 1 - indoor };
+    for (const [space, node] of this.spaces) glide(node.gain, env ? weight[space] * SPACE_LEVEL[space] : 0);
+    if (this.outdoor) {
+      glide(this.outdoor.lp.frequency, 18000 * Math.pow(700 / 18000, indoor));
+      glide(this.outdoor.gain.gain, 1 - 0.55 * indoor);
+    }
+    if (this.humGain) glide(this.humGain.gain, indoor);
+  }
+
+  /** Tres convoluciones fijas (sala, nave, campo abierto); el entorno solo cambia cuánto entra en cada una. */
+  private buildReverb(ctx: AudioContext): void {
+    const input = ctx.createGain();
+    for (const space of SPACES) {
+      const w = ctx.createGain();
+      w.gain.value = 0;
+      const conv = ctx.createConvolver();
+      const job: SynthJob = { kind: 'impulse', space, rate: ctx.sampleRate, seed: this.seed };
+      void this.renderAhead(job).then(() => { if (this.ctx === ctx) conv.buffer = this.buffers.get(jobId(job)) ?? null; });
+      input.connect(w).connect(conv).connect(this.buses.sfx);
+      this.spaces.set(space, w);
+    }
+    this.reverbIn = input;
+  }
+
   private applyListener(force: boolean): void {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -289,63 +401,67 @@ export class AudioEngine {
     return this.registry.has(key);
   }
 
-  private toAudioBuffer(chs: Float32Array<ArrayBuffer>[], rate: number): AudioBuffer {
-    const first = chs[0] ?? new Float32Array(1);
-    const buf = new AudioBuffer({ length: first.length, sampleRate: rate, numberOfChannels: chs.length });
-    chs.forEach((c, i) => buf.copyToChannel(c, i));
+  private store(id: string, out: Rendered): AudioBuffer {
+    const buf = new AudioBuffer({ length: out.chs[0]?.length ?? 1, sampleRate: out.rate, numberOfChannels: Math.max(1, out.chs.length) });
+    out.chs.forEach((c, i) => buf.copyToChannel(c, i));
+    this.buffers.set(id, buf);
     return buf;
   }
 
-  /** Genera (si hace falta) y devuelve el buffer de una clave. */
-  getBuffer(key: string): AudioBuffer | null {
-    const hit = this.buffers.get(key);
+  /** Lo que hace falta ya: de la caché o, si aún no está, generado en el momento. */
+  private renderNow(job: SynthJob): AudioBuffer | null {
+    const id = jobId(job);
+    const hit = this.buffers.get(id);
     if (hit) return hit;
-    const def = this.registry.get(key as SoundKey);
-    if (!def) return null;
-    const out = def.generate(def.rate, hashSeed(key, this.seed));
-    const buf = this.toAudioBuffer(asChannels(out), def.rate);
-    this.buffers.set(key, buf);
-    return buf;
+    const out = renderJob(job);
+    return out && this.store(id, out);
   }
 
-  /**
-   * Pre-genera los sonidos comunes en trozos para no bloquear el hilo principal.
-   * Puede llamarse antes de init()/unlock().
-   */
-  async preloadCommon(onProgress?: (done: number, total: number) => void, budgetMs = 10): Promise<void> {
-    const defs = [...this.registry.values()].filter((d) => d.tier === 'common');
-    await this.preloadDefs(defs, onProgress, budgetMs);
+  /** Lo que hará falta: se genera en otro hilo. */
+  private renderAhead(job: SynthJob): Promise<void> {
+    const id = jobId(job);
+    if (this.buffers.has(id)) return Promise.resolve();
+    const busy = this.pending.get(id);
+    if (busy) return busy;
+    const p = this.synth.render(job).then((out) => {
+      this.pending.delete(id);
+      if (out && !this.disposed && !this.buffers.has(id)) this.store(id, out);
+    });
+    this.pending.set(id, p);
+    return p;
   }
 
-  /** Pre-genera claves concretas (p. ej. ambiente del mapa y música antes de entrar). */
-  async preloadKeys(keys: readonly SoundKey[], onProgress?: (done: number, total: number) => void, budgetMs = 10): Promise<void> {
-    const defs = keys.map((k) => this.registry.get(k)).filter((d): d is SynthDef => !!d);
-    await this.preloadDefs(defs, onProgress, budgetMs);
+  /** Genera (si hace falta) y devuelve una variante de una clave. */
+  getBuffer(key: string, variant = 0): AudioBuffer | null {
+    return this.renderNow({ kind: 'key', key, variant, seed: this.seed });
   }
 
-  private async preloadDefs(defs: SynthDef[], onProgress: ((d: number, t: number) => void) | undefined, budgetMs: number): Promise<void> {
-    let sliceStart = performance.now();
-    for (let i = 0; i < defs.length; i++) {
-      const d = defs[i];
-      if (!d) continue;
-      this.getBuffer(d.key);
-      onProgress?.(i + 1, defs.length);
-      if (performance.now() - sliceStart > budgetMs) {
-        await new Promise<void>((r) => setTimeout(r, 0));
-        sliceStart = performance.now();
-        if (this.disposed) return;
-      }
+  /** Una reproducción concreta: variante distinta de la última, y tono y volumen al azar dentro del margen del sonido. */
+  private part(def: SynthDef, pitch = 1, volume = 1): Part | null {
+    const buf = this.getBuffer(def.key, def.variants > 1 ? this.pickVariant(def.key, def.variants) : 0);
+    return buf && { buf, gain: volume * (1 + spread() * def.vary * 2), rate: pitch * (1 + spread() * def.vary) };
+  }
+
+  /** Genera por adelantado los sonidos comunes, en otro hilo. Puede llamarse antes de init()/unlock(). */
+  async preloadCommon(onProgress?: (done: number, total: number) => void): Promise<void> {
+    await this.preloadKeys([...this.registry.values()].filter((d) => d.tier === 'common').map((d) => d.key), onProgress);
+  }
+
+  /** Genera por adelantado claves concretas, con todas sus variantes. */
+  async preloadKeys(keys: readonly SoundKey[], onProgress?: (done: number, total: number) => void): Promise<void> {
+    const jobs: Promise<void>[] = [];
+    let done = 0;
+    for (const key of keys) {
+      const n = this.registry.get(key)?.variants ?? 0;
+      for (let variant = 0; variant < n; variant++) jobs.push(this.renderAhead({ kind: 'key', key, variant, seed: this.seed }));
     }
+    await Promise.all(jobs.map((j) => j.then(() => onProgress?.(++done, jobs.length))));
   }
 
   // ------------------------------------------------------------ armas
 
   private static weaponSig(spec: WeaponSoundSpec): string {
     return `${spec.kind}|${spec.pitch}|${spec.punch}|${spec.tail}`;
-  }
-
-  private shotKey(weaponId: string, mode: 'n' | 's' | 'd', v: number): string {
-    return `shot:${weaponId}:${mode}:${v}`;
   }
 
   private weaponEntry(weaponId: string, spec: WeaponSoundSpec): WeaponEntry {
@@ -357,7 +473,7 @@ export class AudioEngine {
       this.weapons.delete(weaponId);
     }
     if (!e) {
-      e = { sig, keys: [] };
+      e = { sig, keys: new Set() };
       this.weapons.set(weaponId, e);
       if (this.weapons.size > MAX_WEAPONS_CACHED) {
         const oldest = this.weapons.keys().next().value;
@@ -371,34 +487,22 @@ export class AudioEngine {
     return e;
   }
 
-  private shotBuffer(weaponId: string, spec: WeaponSoundSpec, mode: 'n' | 's' | 'd', variant: number): AudioBuffer {
-    const key = this.shotKey(weaponId, mode, variant);
-    const hit = this.buffers.get(key);
-    if (hit) return hit;
+  private shotJob(weaponId: string, spec: WeaponSoundSpec, what: ShotPart, variant: number, bolt: boolean): SynthJob {
+    const job: SynthJob = { kind: 'shot', weaponId, spec, what, variant, seed: this.seed, bolt };
     const entry = this.weaponEntry(weaponId, spec);
-    const data = synthGunshot(SFX_RATE, spec, {
-      variant,
-      suppressed: mode === 's',
-      distant: mode === 'd',
-      seed: hashSeed(weaponId, this.seed),
-    });
-    const buf = this.toAudioBuffer([data], SFX_RATE);
-    this.buffers.set(key, buf);
-    entry.keys.push(key);
-    return buf;
+    entry.keys.add(jobId(job));
+    return job;
   }
 
-  /** Genera de forma diferida las variantes cercanas de un arma (llamar al fijar el equipamiento). */
-  async prepareWeapon(weaponId: string, spec: WeaponSoundSpec, opts: { suppressed?: boolean; distant?: boolean } = {}): Promise<void> {
-    const modes: ('n' | 's' | 'd')[] = [opts.suppressed ? 's' : 'n'];
-    if (opts.distant) modes.push('d');
-    for (const mode of modes) {
-      for (let v = 0; v < SHOT_VARIANTS; v++) {
-        this.shotBuffer(weaponId, spec, mode, v);
-        await new Promise<void>((r) => setTimeout(r, 0));
-        if (this.disposed) return;
-      }
+  /** Genera por adelantado los disparos de un arma (llamar al fijar el equipamiento). */
+  async prepareWeapon(weaponId: string, spec: WeaponSoundSpec, opts: { suppressed?: boolean; distant?: boolean; bolt?: boolean } = {}): Promise<void> {
+    const parts: ShotPart[] = opts.suppressed ? ['s'] : [...SHOT_LAYERS];
+    if (opts.distant) parts.push('d');
+    const jobs: Promise<void>[] = [];
+    for (const what of parts) {
+      for (let v = 0; v < shotVariants(what); v++) jobs.push(this.renderAhead(this.shotJob(weaponId, spec, what, v, what === 'mech' && !!opts.bolt)));
     }
+    await Promise.all(jobs);
   }
 
   private pickVariant(tag: string, count: number): number {
@@ -410,23 +514,51 @@ export class AudioEngine {
   }
 
   playWeaponShot(weaponId: string, spec: WeaponSoundSpec, pos: Vec3, opts: ShotOptions = {}): SoundHandle {
-    const suppressed = opts.suppressed ?? false;
-    const dist = opts.distance ?? distanceBetween(pos, this.listenerPos);
     const self = opts.self ?? false;
-    const distant = !self && !suppressed && dist > DISTANT_SHOT_METERS;
-    const mode: 'n' | 's' | 'd' = suppressed ? 's' : distant ? 'd' : 'n';
-    const v = this.pickVariant(`${weaponId}:${mode}`, SHOT_VARIANTS);
-    const pitch = 1 + (Math.random() - 0.5) * 0.04;
-    const volume = 0.9 + Math.random() * 0.1;
-    if (self) {
-      const buf = this.shotBuffer(weaponId, spec, mode, v);
-      return this.start2D(buf, 'sfx', 1, 'gunshot', volume * 0.9, pitch, false, 0, 0);
-    }
+    const suppressed = opts.suppressed ?? false;
+    const dist = self ? 0 : opts.distance ?? distanceBetween(pos, this.listenerPos);
     if (!isAudible('gunshot', dist)) return NOOP_HANDLE;
-    const buf = this.shotBuffer(weaponId, spec, mode, v);
-    // El sonido tarda en llegar: retardo reducido (juego), máx. 0.3 s.
-    const delay = distant ? Math.min(0.3, dist / 700) : 0;
-    return this.start3D(buf, `shot:${weaponId}`, 'sfx', 1, pos, { category: 'gunshot', volume: suppressed ? volume * 0.8 : volume, pitch, delay });
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return NOOP_HANDLE;
+
+    // Todo el disparo sube o baja junto; cada capa se desvía un poco más por su cuenta.
+    const pitch = 1 + spread() * 0.05;
+    const parts: Part[] = [];
+    const push = (what: ShotPart, gain: number, bolt = false): void => {
+      if (gain < 0.01) return;
+      const v = this.pickVariant(`${weaponId}:${what}`, shotVariants(what));
+      const buf = this.renderNow(this.shotJob(weaponId, spec, what, v, bolt));
+      if (buf) parts.push({ buf, gain: gain * (1 + spread() * 0.1), rate: pitch * (1 + spread() * 0.015), tail: isTail(what) });
+    };
+    if (suppressed) push('s', 0.8);
+    else {
+      const near = nearBlend(dist);
+      const n = Math.sin((near * Math.PI) / 2);
+      push('punch', layerGain(spec, 'punch') * n);
+      push('crack', layerGain(spec, 'crack') * n);
+      if (dist < DETAIL_METERS) push('mech', layerGain(spec, 'mech') * (1 - dist / DETAIL_METERS), opts.bolt);
+      const indoor = Math.max(0, Math.min(1, opts.indoor ?? this.env?.indoor ?? 0));
+      push('tail_in', layerGain(spec, 'tail_in') * n * Math.sin((indoor * Math.PI) / 2));
+      push('tail_out', layerGain(spec, 'tail_out') * n * Math.cos((indoor * Math.PI) / 2));
+      push('d', Math.cos((near * Math.PI) / 2));
+    }
+
+    // En automático las colas se amontonarían: solo se oye entera la del último disparo.
+    const owner = `${self ? 'self' : opts.shooter ?? '?'}:${weaponId}`;
+    this.lastShot.get(owner)?.fadeTail();
+    const volume = 0.95 + spread() * 0.05;
+    // De lejos se ve el fogonazo antes de oír el disparo.
+    const delay = dist > 30 ? Math.min(MAX_SHOT_DELAY, dist / SPEED_OF_SOUND) : 0;
+    const handle = self
+      ? this.start2D(parts, 'sfx', 'gunshot', volume * 0.9, false, 0, 0)
+      : this.start3D(parts, `shot:${weaponId}`, 'sfx', 1, pos, { category: 'gunshot', volume, delay });
+    this.lastShot.set(owner, handle);
+    return handle;
+  }
+
+  /** Vaina que cae junto al jugador: cae después de verse salir y suena según el suelo. */
+  playCasing(surface: SurfaceType, hull = false, delay = 0): SoundHandle {
+    return this.play2D(casingKey(surface, hull), { delay: delay + 0.38 + Math.random() * 0.16, pan: 0.25 + Math.random() * 0.35 });
   }
 
   // ------------------------------------------------------------ reproducción
@@ -436,30 +568,44 @@ export class AudioEngine {
     if (!def) return NOOP_HANDLE;
     if (!this.ctx) return NOOP_HANDLE;
     if (this.ctx.state !== 'running' && !(opts.loop ?? def.loop)) return NOOP_HANDLE;
-    const buf = this.getBuffer(key);
-    if (!buf) return NOOP_HANDLE;
-    const bus = opts.bus ?? def.group;
-    return this.start2D(buf, bus, def.gain, def.category, opts.volume ?? 1, opts.pitch ?? 1, opts.loop ?? def.loop, opts.pan ?? 0, opts.delay ?? 0);
+    const part = this.part(def, opts.pitch);
+    if (!part) return NOOP_HANDLE;
+    const volume = (opts.volume ?? 1) * def.gain;
+    return this.start2D([part], opts.bus ?? def.group, def.category, volume, opts.loop ?? def.loop, opts.pan ?? 0, opts.delay ?? 0, opts.muffle);
   }
 
   play3D(key: SoundKey, pos: Vec3, opts: Play3DOptions = {}): SoundHandle {
     const def = this.registry.get(key);
     if (!def || !this.ctx) return NOOP_HANDLE;
     if (this.ctx.state !== 'running' && !(opts.loop ?? def.loop)) return NOOP_HANDLE;
-    const buf = this.getBuffer(key);
-    if (!buf) return NOOP_HANDLE;
+    const part = this.part(def, opts.pitch);
+    if (!part) return NOOP_HANDLE;
     const category = opts.category ?? def.category;
     const bus = def.group === 'ui' || def.group === 'music' ? 'sfx' : def.group;
-    return this.start3D(buf, key, bus, def.gain, pos, { ...opts, category, loop: opts.loop ?? def.loop });
+    return this.start3D([part], key, bus, def.gain, pos, { ...opts, category, loop: opts.loop ?? def.loop });
   }
 
+  /** Un paso: la pisada según el suelo y, encima, el roce del equipo según el ritmo. */
   playFootstep(surface: SurfaceType, pos: Vec3, opts: FootstepOptions = {}): SoundHandle {
-    const sprint = opts.sprint ?? false;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return NOOP_HANDLE;
+    const gait = opts.gait ?? (opts.sprint ? 'sprint' : 'walk');
+    const sprint = gait === 'sprint';
+    const stealth = gait === 'stealth';
+    const dist = opts.self ? 0 : distanceBetween(pos, this.listenerPos);
+    const key = stepKey(surface, this.pickVariant(`step:${surface}:${sprint ? 1 : 0}`, 4), sprint);
+    const parts: Part[] = [];
+    const add = (def: SynthDef | undefined, gain: number): void => {
+      const p = def && this.part(def, 1, def.gain * gain);
+      if (p) parts.push(p);
+    };
+    add(this.registry.get(key), stealth && opts.self ? STEALTH_VOLUME : 1);
+    if (dist < DETAIL_METERS) add(this.registry.get(`gear_${gait}`), 1 - dist / DETAIL_METERS);
+    if (parts.length === 0) return NOOP_HANDLE;
     const mult = opts.volumeMult ?? 1;
-    const v = this.pickVariant(`step:${surface}:${sprint ? 1 : 0}`, 4);
-    const key = stepKey(surface, v, sprint);
-    if (opts.self) return this.play2D(key, { volume: 0.7 * mult, pitch: 1 + (Math.random() - 0.5) * 0.06, bus: 'sfx' });
-    return this.play3D(key, pos, { category: 'footstep', volume: mult, pitch: 1 + (Math.random() - 0.5) * 0.06 });
+    const muffle = stealth ? STEALTH_MUFFLE : undefined;
+    if (opts.self) return this.start2D(parts, 'sfx', 'footstep', 0.7 * mult, false, 0, 0, muffle);
+    return this.start3D(parts, key, 'sfx', 1, pos, { category: 'footstep', volume: mult, muffle });
   }
 
   /** Atajo: deslizamiento (one-shot por familia de superficie). */
@@ -468,52 +614,81 @@ export class AudioEngine {
     return self ? this.play2D(key, { bus: 'sfx', volume: 0.8 * volume }) : this.play3D(key, pos, { category: 'footstep', volume });
   }
 
+  /** Crea las fuentes de una voz y las lleva a `dest`. */
+  private sources(ctx: AudioContext, parts: readonly Part[], loop: boolean, dest: AudioNode): { srcs: AudioBufferSourceNode[]; gains: GainNode[] } {
+    const srcs: AudioBufferSourceNode[] = [];
+    const gains: GainNode[] = [];
+    for (const p of parts) {
+      const src = ctx.createBufferSource();
+      src.buffer = p.buf;
+      src.loop = loop;
+      src.playbackRate.value = p.rate;
+      const g = ctx.createGain();
+      g.gain.value = Math.max(0, p.gain);
+      src.connect(g).connect(dest);
+      srcs.push(src);
+      gains.push(g);
+    }
+    return { srcs, gains };
+  }
+
+  /** Copia de la voz hacia la reverberación. */
+  private send(ctx: AudioContext, from: AudioNode, level: number): GainNode | null {
+    if (!this.reverbIn || level < 0.004) return null;
+    const g = ctx.createGain();
+    g.gain.value = level;
+    from.connect(g).connect(this.reverbIn);
+    return g;
+  }
+
   private start2D(
-    buf: AudioBuffer,
+    parts: readonly Part[],
     bus: Exclude<BusName, 'master'>,
-    baseGain: number,
     category: SoundCategory,
     volume: number,
-    pitch: number,
     loop: boolean,
     pan: number,
     delay: number,
-  ): SoundHandle {
+    muffle?: number,
+  ): VoiceHandle {
     const ctx = this.ctx;
     if (!ctx) return NOOP_HANDLE;
     const info = { category, distance: 0, self: true, loop };
     const verdict = this.pool.evaluate(info);
     if (!verdict.admit) return NOOP_HANDLE;
     verdict.steal?.handle.stop();
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = loop;
-    src.playbackRate.value = pitch;
     const gain = ctx.createGain();
-    gain.gain.value = Math.max(0, volume * baseGain);
+    gain.gain.value = Math.max(0, volume);
+    const nodes: AudioNode[] = [gain];
     let tail: AudioNode = gain;
-    src.connect(gain);
-    let panner: StereoPannerNode | null = null;
+    if (muffle) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = muffle;
+      tail = tail.connect(lp);
+      nodes.push(lp);
+    }
     if (pan !== 0) {
-      panner = ctx.createStereoPanner();
+      const panner = ctx.createStereoPanner();
       panner.pan.value = Math.max(-1, Math.min(1, pan));
-      gain.connect(panner);
-      tail = panner;
+      tail = tail.connect(panner);
+      nodes.push(panner);
     }
     tail.connect(this.buses[bus]);
-    const nodes: AudioNode[] = [src, gain];
-    if (panner) nodes.push(panner);
-    return this.finishVoice(src, nodes, info, delay, undefined);
+    const wet = bus === 'sfx' && !loop ? this.send(ctx, tail, reverbSend(category, 0)) : null;
+    if (wet) nodes.push(wet);
+    const { srcs, gains } = this.sources(ctx, parts, loop, gain);
+    return this.finishVoice(srcs, gains, gain, nodes, parts, info, delay, undefined);
   }
 
   private start3D(
-    buf: AudioBuffer,
+    parts: readonly Part[],
     key: string,
     bus: Exclude<BusName, 'master'>,
     baseGain: number,
     pos: Vec3,
-    o: Play3DOptions & { category: SoundCategory },
-  ): SoundHandle {
+    o: Omit<Play3DOptions, 'pitch'> & { category: SoundCategory; muffle?: number },
+  ): VoiceHandle {
     const ctx = this.ctx;
     if (!ctx) return NOOP_HANDLE;
     const category = o.category;
@@ -528,15 +703,12 @@ export class AudioEngine {
     const volume = o.volume ?? 1;
     const occlusion = o.occlusion ?? this.queryOcclusion(pos);
     const profile = SPATIAL_PROFILES[category];
+    const cutoff = (occ: number, d: number): number => Math.min(o.muffle ?? Infinity, lowpassCutoff(occ, d));
 
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = loop;
-    src.playbackRate.value = o.pitch ?? 1;
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.Q.value = 0.5;
-    lp.frequency.value = lowpassCutoff(occlusion, dist);
+    lp.frequency.value = cutoff(occlusion, dist);
     const gain = ctx.createGain();
     gain.gain.value = Math.max(0, volume * baseGain * occlusionGain(occlusion));
     const panner = ctx.createPanner();
@@ -546,20 +718,25 @@ export class AudioEngine {
     panner.maxDistance = profile.maxDistance;
     panner.rolloffFactor = profile.rolloff;
     this.setPannerPos(panner, pos);
-    src.connect(lp);
     lp.connect(gain);
     gain.connect(panner);
     panner.connect(this.buses[bus]);
+    const nodes: AudioNode[] = [lp, gain, panner];
+    // El eco sale antes del panner: rodea al oyente en vez de venir del punto.
+    const wet = this.send(ctx, gain, reverbSend(category, dist, occlusion));
+    if (wet) nodes.push(wet);
+    const { srcs, gains } = this.sources(ctx, parts, loop, lp);
 
     const update = (p: Vec3): void => {
       this.setPannerPos(panner, p);
       const d = distanceBetween(p, this.listenerPos);
       const occ = o.occlusion ?? this.queryOcclusion(p);
-      lp.frequency.setTargetAtTime(lowpassCutoff(occ, d), ctx.currentTime, 0.05);
+      lp.frequency.setTargetAtTime(cutoff(occ, d), ctx.currentTime, 0.05);
       gain.gain.setTargetAtTime(Math.max(0, volume * baseGain * occlusionGain(occ)), ctx.currentTime, 0.05);
+      wet?.gain.setTargetAtTime(reverbSend(category, d, occ), ctx.currentTime, 0.05);
     };
 
-    const handle = this.finishVoice(src, [src, lp, gain, panner], info, o.delay ?? 0, update);
+    const handle = this.finishVoice(srcs, gains, gain, nodes, parts, info, o.delay ?? 0, update);
     this.emit({ key, pos, category, loudness: loudnessAt(category, dist, volume, occlusion) });
     return handle;
   }
@@ -581,63 +758,59 @@ export class AudioEngine {
     }
   }
 
+  /** Arranca las fuentes y registra la voz. Una voz ocupa un solo hueco aunque tenga varias capas. */
   private finishVoice(
-    src: AudioBufferSourceNode,
-    nodes: AudioNode[],
+    srcs: readonly AudioBufferSourceNode[],
+    gains: readonly GainNode[],
+    out: GainNode,
+    nodes: readonly AudioNode[],
+    parts: readonly Part[],
     info: { category: SoundCategory; distance: number; self: boolean; loop: boolean },
     delay: number,
     update: ((p: Vec3) => void) | undefined,
-  ): SoundHandle {
+  ): VoiceHandle {
     const ctx = this.ctx;
     if (!ctx) return NOOP_HANDLE;
-    let stopped = false;
-    let entryId = -1;
-    const cleanup = (): void => {
-      if (entryId >= 0) this.pool.remove(entryId);
-      for (const n of nodes) {
-        try {
-          n.disconnect();
-        } catch {
-          /* ya desconectado */
-        }
-      }
+    let done = false;
+    let left = srcs.length;
+    const end = (): void => {
+      if (done) return;
+      done = true;
+      this.pool.remove(entryId);
+      for (const n of srcs) n.disconnect();
+      for (const n of gains) n.disconnect();
+      for (const n of nodes) n.disconnect();
     };
     const stop = (): void => {
-      if (stopped) return;
-      stopped = true;
-      try {
-        src.stop();
-      } catch {
-        /* no iniciado */
-      }
-      cleanup();
+      if (done) return;
+      for (const s of srcs) s.stop();
+      end();
     };
-    src.onended = () => {
-      stopped = true;
-      cleanup();
-    };
-    entryId = this.pool.add(info, { stop }).id;
-    src.start(ctx.currentTime + Math.max(0, delay));
+    const entryId = this.pool.add(info, { stop }).id;
+    const at = ctx.currentTime + Math.max(0, delay);
+    srcs.forEach((s, i) => {
+      s.onended = () => { if (--left === 0) end(); };
+      s.start(at + (parts[i]?.delay ?? 0));
+    });
     return {
       stop: () => {
-        if (stopped) return;
+        if (done) return;
+        if (!info.loop) { stop(); return; }
         // Bucles: fundido corto para evitar chasquidos.
-        if (info.loop) {
-          const g = nodes.find((n): n is GainNode => n instanceof GainNode);
-          if (g) {
-            g.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
-            try {
-              src.stop(ctx.currentTime + 0.12);
-            } catch {
-              /* ignore */
-            }
-            return;
-          }
-        }
-        stop();
+        out.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+        for (const s of srcs) s.stop(ctx.currentTime + 0.12);
       },
       setPosition: (p) => {
-        if (!stopped) update?.(p);
+        if (!done) update?.(p);
+      },
+      fadeTail: () => {
+        if (done) return;
+        const from = Math.max(ctx.currentTime, at);
+        parts.forEach((p, i) => {
+          if (!p.tail) return;
+          gains[i]?.gain.setTargetAtTime(0, from, 0.06);
+          srcs[i]?.stop(from + 0.35);
+        });
       },
     };
   }
@@ -668,8 +841,31 @@ export class AudioEngine {
     this.ambientId = id;
     if (this.thunderTimer) clearTimeout(this.thunderTimer);
     this.thunderTimer = null;
-    this.ambientSlot = this.crossfade(this.ambientSlot, id ? `ambient_${id}` : null, 'ambient', fadeSec);
+    if (this.detailTimer) clearTimeout(this.detailTimer);
+    this.detailTimer = null;
+    this.ambientSlot = this.crossfade(this.ambientSlot, null, null, fadeSec);
+    this.humSlot = this.crossfade(this.humSlot, null, null, fadeSec);
+    if (id) {
+      void this.preloadKeys([`ambient_${id}`, 'amb_hum_loop']).then(() => {
+        if (this.ambientId !== id || this.disposed || this.ambientSlot) return;
+        this.ambientSlot = this.crossfade(null, `ambient_${id}`, this.outdoor?.input, fadeSec);
+        this.humSlot = this.crossfade(null, 'amb_hum_loop', this.humGain, fadeSec);
+      });
+      void this.preloadKeys([...AMBIENT_EVENTS[id].out, ...AMBIENT_EVENTS[id].in]);
+    }
     if (id === 'blackcurrent') this.scheduleThunder();
+    if (id) this.scheduleDetail(id);
+  }
+
+  /** Sucesos sueltos (un pájaro, una ráfaga, un crujido): el bucle de fondo solo se nota repetido. */
+  private scheduleDetail(id: AmbientId): void {
+    this.detailTimer = setTimeout(() => {
+      if (this.ambientId !== id || this.disposed) return;
+      const list = AMBIENT_EVENTS[id][(this.env?.indoor ?? 0) > 0.5 ? 'in' : 'out'];
+      const key = list[Math.floor(Math.random() * list.length)];
+      if (key) this.play2D(key, { volume: 0.5 + Math.random() * 0.5, pan: spread() * 0.8 });
+      this.scheduleDetail(id);
+    }, 5000 + Math.random() * 11000);
   }
 
   private scheduleThunder(): void {
@@ -690,10 +886,14 @@ export class AudioEngine {
     const id = track === 'none' ? null : track;
     if (id === this.musicId) return;
     this.musicId = id;
-    this.musicSlot = this.crossfade(this.musicSlot, id ? `music_${id}` : null, 'music', fadeSec);
+    this.musicSlot = this.crossfade(this.musicSlot, null, null, fadeSec);
+    if (!id) return;
+    void this.preloadKeys([`music_${id}`]).then(() => {
+      if (this.musicId === id && !this.disposed && !this.musicSlot) this.musicSlot = this.crossfade(null, `music_${id}`, this.buses.music, fadeSec);
+    });
   }
 
-  private crossfade(old: Slot | null, key: string | null, bus: 'ambient' | 'music', fade: number): Slot | null {
+  private crossfade(old: Slot | null, key: string | null, dest: AudioNode | null | undefined, fade: number): Slot | null {
     const ctx = this.ctx;
     if (!ctx) return null;
     const now = ctx.currentTime;
@@ -712,7 +912,7 @@ export class AudioEngine {
         o.gain.disconnect();
       };
     }
-    if (!key) return null;
+    if (!key || !dest) return null;
     const buf = this.getBuffer(key);
     const def = this.registry.get(key as SoundKey);
     if (!buf || !def) return null;
@@ -723,7 +923,7 @@ export class AudioEngine {
     gain.gain.setValueAtTime(0, now);
     gain.gain.linearRampToValueAtTime(def.gain, now + fade);
     src.connect(gain);
-    gain.connect(this.buses[bus]);
+    gain.connect(dest);
     src.start(now);
     return { src, gain, key };
   }

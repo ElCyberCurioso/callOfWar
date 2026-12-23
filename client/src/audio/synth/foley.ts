@@ -18,6 +18,18 @@ export type FoleyPart =
 export function synthFoley(sr: number, part: FoleyPart, seed = 0): F32 {
   const rng = makeRng(hashSeed('foley', part, seed));
   let buf: F32;
+  /** Cargador o pieza de polímero: clic seco, cuerpo hueco corto y sin campaneo. */
+  const polymer = (t: number, g: number, f = 1250): void => {
+    addClick(buf, sr, rng, t, g * 0.8, 2600, 1.5);
+    addNoise(buf, sr, rng, { start: t, dur: 0.04, decay: 0.007, bp: f * (0.9 + rng() * 0.2), bpQ: 1.7, gain: g });
+    addTone(buf, sr, { start: t, dur: 0.04, f0: f * 0.42, f1: f * 0.3, gain: g * 0.4, decay: 0.009 });
+  };
+  /** Acero contra acero: ataque muy brillante y armónicos cortos. */
+  const steel = (t: number, g: number, f = 2100): void => {
+    addClick(buf, sr, rng, t, g, 3200, 1.2);
+    addPartials(buf, sr, t, f * (0.94 + rng() * 0.12), [1, 1.73, 2.61, 3.9], 0.02, g * 0.4, 0.12);
+    addNoise(buf, sr, rng, { start: t, dur: 0.025, decay: 0.005, hp: 2500, gain: g * 0.5 });
+  };
   switch (part) {
     case 'mag_out': {
       buf = alloc(sr, 0.3);
@@ -26,6 +38,8 @@ export function synthFoley(sr: number, part: FoleyPart, seed = 0): F32 {
       addNoise(buf, sr, rng, { start: 0.04, dur: 0.14, decay: 0.05, bp: 900, bpQ: 0.8, sweepTo: 600, gain: 0.35 }); // roce al salir
       addTone(buf, sr, { start: 0.06, dur: 0.08, f0: 140, f1: 100, gain: 0.3, decay: 0.03 });
       addPartials(buf, sr, 0.0, 1400, [1, 2.4], 0.025, 0.2, 0.1);
+      steel(0, 0.35, 2600); // retén
+      for (let i = 0; i < 3; i++) polymer(0.045 + i * 0.03 + rng() * 0.012, 0.28 - i * 0.05); // labios del cargador en el brocal
       break;
     }
     case 'mag_in': {
@@ -35,6 +49,9 @@ export function synthFoley(sr: number, part: FoleyPart, seed = 0): F32 {
       addTone(buf, sr, { start: 0.1, dur: 0.1, f0: 170, f1: 90, gain: 0.7, decay: 0.035 });
       addPartials(buf, sr, 0.1, 1100, [1, 2.2, 3.4], 0.03, 0.3, 0.12);
       addClick(buf, sr, rng, 0.17, 0.4, 2000, 2);
+      polymer(0.02 + rng() * 0.02, 0.35);
+      polymer(0.1, 0.8, 1000);
+      steel(0.112, 0.5, 2300); // el retén encaja
       break;
     }
     case 'bolt_pull': {
@@ -44,6 +61,7 @@ export function synthFoley(sr: number, part: FoleyPart, seed = 0): F32 {
       addClick(buf, sr, rng, 0.2, 0.9, 1100, 4);
       addTone(buf, sr, { start: 0.2, dur: 0.08, f0: 200, f1: 110, gain: 0.5, decay: 0.03 });
       addPartials(buf, sr, 0.2, 1600, [1, 2.5], 0.03, 0.25, 0.1);
+      steel(0.2, 0.5);
       break;
     }
     case 'bolt_release': {
@@ -52,6 +70,7 @@ export function synthFoley(sr: number, part: FoleyPart, seed = 0): F32 {
       addClick(buf, sr, rng, 0.1, 1.0, 800, 4);
       addTone(buf, sr, { start: 0.1, dur: 0.12, f0: 150, f1: 80, gain: 0.9, decay: 0.04 });
       addPartials(buf, sr, 0.1, 900, [1, 2.3, 3.9], 0.045, 0.4, 0.2);
+      steel(0.1, 0.7);
       break;
     }
     case 'shell_insert': {
@@ -69,6 +88,8 @@ export function synthFoley(sr: number, part: FoleyPart, seed = 0): F32 {
       addTone(buf, sr, { start: 0.07, dur: 0.1, f0: 180, f1: 90, gain: 0.75, decay: 0.035 });
       addPartials(buf, sr, 0.07, 1250, [1, 2.4, 3.7], 0.04, 0.35, 0.15);
       addClick(buf, sr, rng, 0.17, 0.5, 1800, 2);
+      steel(0.07, 0.6, 1900);
+      steel(0.165, 0.35, 2700);
       break;
     }
     case 'dry_fire': {

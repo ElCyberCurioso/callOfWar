@@ -8,7 +8,7 @@ import type { AABB, Vec3 } from './math';
  *  - el minimapa (vista cenital de las cajas).
  */
 
-export type SurfaceType = 'metal' | 'concrete' | 'dirt' | 'wood' | 'water' | 'snow' | 'glass' | 'sand' | 'tile';
+export type SurfaceType = 'metal' | 'concrete' | 'dirt' | 'gravel' | 'wood' | 'water' | 'snow' | 'glass' | 'sand' | 'tile';
 
 export type MaterialPattern =
   | 'plain'

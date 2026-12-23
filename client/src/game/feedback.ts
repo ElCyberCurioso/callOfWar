@@ -16,6 +16,7 @@ import type { RayHit } from '@zf/shared/sim/collision';
 import { eyePos } from '@zf/shared/sim/movement';
 import type { AbilityId, EquipmentId, StreakId } from '@zf/shared/types/content';
 import type { GameEvent } from '@zf/shared/types/game';
+import type { SurfaceType } from '@zf/shared/types/map';
 import type { Vec3 } from '@zf/shared/types/math';
 import type { ExplosionKind } from '../render/effects';
 import { getLanguage, hasKey, t } from '../localization';
@@ -25,7 +26,8 @@ import { angleDelta } from './interpolation';
 import { landVolume } from './moveSounds';
 import { isBigGun, weaponDef, weaponName } from '../weapons/weaponInfo';
 import type { GameScreen } from './GameScreen';
-import type { SoundKey } from '../audio/soundKeys';
+import { hasRoof } from '../audio/acoustics';
+import { impactKey, type SoundKey } from '../audio/soundKeys';
 
 const MAX_SHOT_DIST = 180;
 const PLAYER_RADIUS_HIT = 0.38;
@@ -60,6 +62,11 @@ interface LiveVolume { kind: 'smoke' | 'fire'; pos: Vec3; radius: number; until:
 
 /** Crecimiento inicial de las nubes (render/effects): se adelanta al restaurarlas. */
 const VOLUME_GROW_MS = 1500;
+/** Más allá (m), el impacto de una bala se pierde bajo el disparo. */
+const IMPACT_EARSHOT = 32;
+const CASING_EVERY_MS = 110;
+/** El cerrojo manual tarda en sacar la vaina (s). */
+const BOLT_EJECT_S = 0.45;
 
 export class Feedback {
   private readonly ray: RayHit = { dist: 0, point: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 1, z: 0 }, boxIndex: -1, surface: 'concrete' };
@@ -73,6 +80,9 @@ export class Feedback {
   throwAt = -Infinity;
   landedSpeed = 0;
   private lastLowAmmoAt = 0;
+  private lastAds = 0;
+  private aiming = false;
+  private lastCasingAt = 0;
   private readonly volumes: LiveVolume[] = [];
 
   constructor(private readonly g: GameScreen) {}
@@ -131,7 +141,7 @@ export class Feedback {
       for (let i = 0; i < w.shots.length; i++) this.localShot(w.shots[i] as (typeof w.shots)[number]);
     }
     if (w.reloadStart) this.play2D('reload_mag_out', 0.9);
-    if (w.reloadCommit) this.play2D('reload_mag_in', 0.9);
+    if (w.reloadCommit) this.play2D(lo?.defs[g.predictor.weapon.active].class === 'shotgun' ? 'reload_shell_insert' : 'reload_mag_in', 0.9);
     if (w.reloadDone && g.predictor.weapon.reloadEmpty) this.play2D('reload_chamber', 0.8);
     if (w.switchStart) this.play2D('weapon_switch', 0.7);
     if (w.dryFire) this.play2D('dry_fire', 0.8);
@@ -140,6 +150,13 @@ export class Feedback {
     if (w.lowAmmo) {
       const now = performance.now();
       if (now - this.lastLowAmmoAt > 1500) { this.lastLowAmmoAt = now; this.play2D('ui_low_ammo', 0.6); }
+    }
+    // Roce de tela y correa al empezar a encarar o a bajar el arma.
+    const ads = g.predictor.weapon.adsT;
+    if (ads !== this.lastAds) {
+      const up = ads > this.lastAds;
+      if (up !== this.aiming) { this.aiming = up; this.play2D(up ? 'ads_in' : 'ads_out'); }
+      this.lastAds = ads;
     }
     const quiet = lo ? lo.perks.footstepVolumeMult : 1;
     if (m.jumped) this.play2D('jump', 0.6 * quiet);
@@ -150,7 +167,7 @@ export class Feedback {
     }
     if (m.footstep) {
       const a = g.audio();
-      a?.playFootstep(m.footstep, move.pos, { self: true, sprint: move.sprinting, volumeMult: quiet });
+      a?.playFootstep(m.footstep, move.pos, { self: true, gait: move.sprinting ? 'sprint' : move.stance === 0 ? 'walk' : 'stealth', volumeMult: quiet });
     }
     if (m.slideStart) g.audio()?.playSlide(move.lastSurface, move.pos, true, quiet);
     if (m.mantleStart) this.play2D('mantle_cloth', 0.7);
@@ -184,14 +201,24 @@ export class Feedback {
         dist = pd;
         end.x = eye.x + d.x * dist; end.y = eye.y + d.y * dist; end.z = eye.z + d.z * dist;
         g.effects.playerHit(end, d);
+        if (i === 0) this.impactSound('player', end);
       } else {
         end.x = eye.x + d.x * dist; end.y = eye.y + d.y * dist; end.z = eye.z + d.z * dist;
-        if (hit) g.effects.impact(hit.point, hit.normal, hit.surface);
+        if (hit) { g.effects.impact(hit.point, hit.normal, hit.surface); if (i === 0) this.impactSound(hit.surface, end); }
       }
       if (i === 0 && (this.shotCounter % 2 === 0 || def.class === 'sniper' || def.class === 'lmg')) g.effects.tracer(vs.pos, end);
     }
     const a = g.audio();
-    if (a) a.playWeaponShot(def.id, def.sound, eye, { self: true, suppressed });
+    if (a) {
+      const bolt = def.fireMode === 'bolt';
+      a.playWeaponShot(def.id, def.sound, eye, { self: true, suppressed, bolt });
+      // El revólver guarda las vainas en el tambor. En automático no hace falta oír caer todas.
+      const now = performance.now();
+      if (def.sound.kind !== 'magnum' && now - this.lastCasingAt > CASING_EVERY_MS) {
+        this.lastCasingAt = now;
+        a.playCasing(g.predictor.move.lastSurface, def.class === 'shotgun', bolt ? BOLT_EJECT_S : 0);
+      }
+    }
     // retroceso (aim real = vista + subida; ver GameScreen.buildCmd)
     const adsT = g.predictor.weapon.adsT;
     const stance = g.predictor.move.stance;
@@ -429,6 +456,7 @@ export class Feedback {
         const l = Math.hypot(end.x - ev.origin.x, end.y - ev.origin.y, end.z - ev.origin.z) || 1;
         d.x = (end.x - ev.origin.x) / l; d.y = (end.y - ev.origin.y) / l; d.z = (end.z - ev.origin.z) / l;
         g.effects.playerHit(end, d);
+        if (i === 0) this.impactSound('player', end);
       } else if (surf) {
         // normal real de la cara impactada con un raycast local corto
         const d = this.tmpDir;
@@ -437,14 +465,22 @@ export class Feedback {
         const hit = g.world.raycast(ev.origin, d, l + 0.2, 'bullet', this.ray);
         if (hit) g.effects.impact(hit.point, hit.normal, hit.surface);
         else { this.ray.normal.x = -d.x; this.ray.normal.y = -d.y; this.ray.normal.z = -d.z; g.effects.impact(end, this.ray.normal, surf); }
-        if (i === 0 && Math.random() < 0.5) {
-          const ix = end.x - g.eye.x, iy = end.y - g.eye.y, iz = end.z - g.eye.z;
-          if (ix * ix + iy * iy + iz * iz < 400) this.play3D(`impact_${surf}_${1 + ((Math.random() * 3) | 0)}`, end, 'impact', 0.6);
-        }
+        if (i === 0) this.impactSound(surf, end);
       }
     }
     const a = g.audio();
-    if (a) a.playWeaponShot(def.id, def.sound, ev.origin, { self: watched, suppressed: ev.suppressed });
+    if (a) a.playWeaponShot(def.id, def.sound, ev.origin, {
+      self: watched, suppressed: ev.suppressed, shooter: ev.id, bolt: def.fireMode === 'bolt', indoor: hasRoof(g.world, ev.origin) ? 1 : 0,
+    });
+  }
+
+  /** Bala que da en algo: rebote, astillas, polvo... o chaleco y carne. Solo si queda cerca del que escucha. */
+  private impactSound(surface: SurfaceType | 'player', at: Vec3): void {
+    const eye = this.g.eye;
+    const dx = at.x - eye.x, dy = at.y - eye.y, dz = at.z - eye.z;
+    if (dx * dx + dy * dy + dz * dz > IMPACT_EARSHOT * IMPACT_EARSHOT) return;
+    if (surface === 'player') this.play3D('body_hit', at, 'impact', 0.8);
+    else this.play3D(impactKey(surface, (Math.random() * 4) | 0), at, 'impact', 0.6);
   }
 
   private explosion(pos: Vec3, kind: string, radius: number): void {

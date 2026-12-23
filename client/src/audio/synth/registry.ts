@@ -7,11 +7,13 @@ import {
   STEP_VARIANTS,
   STREAK_IDS,
   SURFACES,
+  type AmbientId,
   type SoundCategory,
   type SoundKey,
+  type SurfaceType,
 } from '../soundKeys';
 import { synthAbility, synthAbilityLoop, synthStreak, synthStreakExtra } from './abilities';
-import { synthAmbient } from './ambient';
+import { synthAmbient, synthAmbientDetail, synthHum } from './ambient';
 import { synthArmorHit, synthBodyHit, synthHeadshotDing, synthHitmarker, synthImpact, synthKillConfirm } from './combat';
 import type { F32 } from './dsp';
 import {
@@ -24,6 +26,7 @@ import {
   synthThunder,
 } from './explosions';
 import { synthFoley, type FoleyPart } from './foley';
+import { synthAds, synthCasing, synthGear } from './gear';
 import { synthMenuMusic } from './music';
 import { synthFootstep, synthJump, synthLand, synthMantle, synthSlide } from './movement';
 import { synthMatchEndStinger, synthUi, type UiSound } from './ui';
@@ -40,6 +43,10 @@ export interface SynthDef {
   /** Ganancia base del motor (el buffer está normalizado a ~0.8-0.95). */
   gain: number;
   loop: boolean;
+  /** Grabaciones distintas del mismo sonido; el motor alterna sin repetir la última. */
+  variants: number;
+  /** Variación aleatoria de tono en cada reproducción (0.05 = ±5 %). El volumen varía el doble. */
+  vary: number;
   /** 'common' = pre-generar al iniciar; 'lazy' = bajo demanda. */
   tier: 'common' | 'lazy';
   generate(sampleRate: number, seed: number): SynthOutput;
@@ -50,8 +57,16 @@ export const AMBIENT_RATE = 22050;
 export const MUSIC_RATE = 22050;
 
 function def(partial: Partial<SynthDef> & Pick<SynthDef, 'key' | 'generate'>): SynthDef {
-  return { group: 'sfx', category: 'misc', rate: SFX_RATE, gain: 1, loop: false, tier: 'common', ...partial };
+  return { group: 'sfx', category: 'misc', rate: SFX_RATE, gain: 1, loop: false, tier: 'common', variants: 1, vary: partial.loop || (partial.group && partial.group !== 'sfx') ? 0 : 0.05, ...partial };
 }
+
+/**
+ * Los sonidos están normalizados por pico, pero el oído pesa otra cosa: estas ganancias igualan el nivel percibido (dB ponderados A).
+ * El ambiente queda ~17 dB por debajo de un disparo propio; en nieve y lluvia, algo menos.
+ */
+const AMBIENT_GAIN: Record<AmbientId, number> = { foundry: 0.57, skyline: 0.23, whiteout: 0.21, terminal: 0.36, mirage: 0.22, blackcurrent: 0.3 };
+/** Suelos que suenan mucho más agudos que el resto (metal y vidrio corriendo tapaban al arma). */
+const STEP_GAIN: Partial<Record<SurfaceType, readonly [number, number]>> = { metal: [0.4, 0.43], glass: [0.4, 0.43], tile: [0.5, 0.53], wood: [0.55, 0.66] };
 
 export function buildRegistry(): Map<SoundKey, SynthDef> {
   const m = new Map<SoundKey, SynthDef>();
@@ -89,14 +104,24 @@ export function buildRegistry(): Map<SoundKey, SynthDef> {
     ['melee_swoosh', 'melee_swoosh', 0.7, 'misc'], ['melee_hit', 'melee_hit', 0.9, 'impact'],
   ];
   for (const [key, part, gain, category] of foley) {
-    add(def({ key, gain, category, generate: (sr, seed) => synthFoley(sr, part, seed) }));
+    add(def({ key, gain, category, variants: 3, vary: 0.03, generate: (sr, seed) => synthFoley(sr, part, seed) }));
   }
+  add(def({ key: 'ads_in', gain: 0.45, variants: 4, generate: (sr, seed) => synthAds(sr, true, seed) }));
+  add(def({ key: 'ads_out', gain: 0.24, variants: 3, generate: (sr, seed) => synthAds(sr, false, seed) }));
+  for (const [gait, gain] of [['stealth', 0.13], ['walk', 0.2], ['sprint', 0.55]] as const) {
+    add(def({ key: `gear_${gait}`, category: 'footstep', gain, variants: 5, generate: (sr, seed) => synthGear(sr, gait, seed) }));
+  }
+  for (const floor of ['hard', 'metal', 'wood', 'soft', 'water'] as const) {
+    add(def({ key: `casing_${floor}`, category: 'misc', gain: 0.3, variants: 4, generate: (sr, seed) => synthCasing(sr, floor, false, seed) }));
+  }
+  add(def({ key: 'casing_hull', category: 'misc', gain: 0.34, variants: 3, generate: (sr, seed) => synthCasing(sr, 'hard', true, seed) }));
 
   // Movimiento
   for (const s of SURFACES) {
+    const [walk, sprint] = STEP_GAIN[s] ?? [0.55, 0.8];
     for (const v of STEP_VARIANTS) {
-      add(def({ key: `step_${s}_${v}`, category: 'footstep', gain: 0.55, generate: (sr, seed) => synthFootstep(sr, s, v, false, seed) }));
-      add(def({ key: `sprint_${s}_${v}`, category: 'footstep', gain: 0.8, generate: (sr, seed) => synthFootstep(sr, s, v, true, seed) }));
+      add(def({ key: `step_${s}_${v}`, category: 'footstep', gain: walk, generate: (sr, seed) => synthFootstep(sr, s, v, false, seed) }));
+      add(def({ key: `sprint_${s}_${v}`, category: 'footstep', gain: sprint, generate: (sr, seed) => synthFootstep(sr, s, v, true, seed) }));
     }
     for (const v of IMPACT_VARIANTS) {
       add(def({ key: `impact_${s}_${v}`, category: 'impact', gain: 0.8, generate: (sr, seed) => synthImpact(sr, s, v, seed) }));
@@ -104,7 +129,7 @@ export function buildRegistry(): Map<SoundKey, SynthDef> {
     add(def({ key: `grenade_bounce_${s}`, category: 'misc', gain: 0.7, generate: (sr, seed) => synthGrenadeBounce(sr, s, seed) }));
   }
   add(def({ key: 'jump', category: 'footstep', gain: 0.45, generate: (sr, seed) => synthJump(sr, seed) }));
-  add(def({ key: 'land_soft', category: 'footstep', gain: 0.55, generate: (sr, seed) => synthLand(sr, false, seed) }));
+  add(def({ key: 'land_soft', category: 'footstep', gain: 0.8, generate: (sr, seed) => synthLand(sr, false, seed) }));
   add(def({ key: 'land_hard', category: 'footstep', gain: 0.85, generate: (sr, seed) => synthLand(sr, true, seed) }));
   add(def({ key: 'mantle_cloth', category: 'footstep', gain: 0.5, generate: (sr, seed) => synthMantle(sr, false, seed) }));
   add(def({ key: 'mantle_metal', category: 'footstep', gain: 0.6, generate: (sr, seed) => synthMantle(sr, true, seed) }));
@@ -113,7 +138,7 @@ export function buildRegistry(): Map<SoundKey, SynthDef> {
   }
 
   // Combate
-  add(def({ key: 'body_hit', category: 'impact', gain: 0.85, generate: (sr, seed) => synthBodyHit(sr, seed) }));
+  add(def({ key: 'body_hit', category: 'impact', gain: 0.85, variants: 4, generate: (sr, seed) => synthBodyHit(sr, seed) }));
 
   // Explosiones y equipo
   const boom: [SoundKey, Parameters<typeof synthExplosion>[1], number][] = [
@@ -158,7 +183,11 @@ export function buildRegistry(): Map<SoundKey, SynthDef> {
 
   // Ambiente y música
   for (const id of AMBIENT_IDS) {
-    add(def({ key: `ambient_${id}`, group: 'ambient', category: 'misc', gain: 0.6, rate: AMBIENT_RATE, loop: true, tier: 'lazy', generate: (sr, seed) => synthAmbient(sr, id, seed) }));
+    add(def({ key: `ambient_${id}`, group: 'ambient', category: 'misc', gain: AMBIENT_GAIN[id], rate: AMBIENT_RATE, loop: true, tier: 'lazy', generate: (sr, seed) => synthAmbient(sr, id, seed) }));
+  }
+  add(def({ key: 'amb_hum_loop', group: 'ambient', gain: 0.2, rate: AMBIENT_RATE, loop: true, tier: 'lazy', generate: (sr, seed) => synthHum(sr, seed) }));
+  for (const [key, gain, variants] of [['amb_bird', 0.15, 4], ['amb_gust', 0.18, 2], ['amb_city', 0.18, 3], ['amb_creak', 0.35, 3], ['amb_drip', 0.2, 3]] as const) {
+    add(def({ key, group: 'ambient', gain, variants, vary: 0.08, rate: AMBIENT_RATE, tier: 'lazy', generate: (sr, seed) => synthAmbientDetail(sr, key, seed) }));
   }
   add(def({ key: 'music_menu', group: 'music', gain: 0.7, rate: MUSIC_RATE, loop: true, tier: 'lazy', generate: (sr, seed) => [...synthMenuMusic(sr, seed)] }));
 

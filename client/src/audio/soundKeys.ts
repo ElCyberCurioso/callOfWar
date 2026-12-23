@@ -9,7 +9,7 @@ export type { AbilityId, StreakId, SurfaceType };
 
 export type SoundCategory = 'gunshot' | 'footstep' | 'explosion' | 'impact' | 'voice' | 'ability' | 'misc';
 
-export const SURFACES = ['metal', 'concrete', 'dirt', 'wood', 'water', 'snow', 'glass', 'sand', 'tile'] as const satisfies readonly SurfaceType[];
+export const SURFACES = ['metal', 'concrete', 'dirt', 'gravel', 'wood', 'water', 'snow', 'glass', 'sand', 'tile'] as const satisfies readonly SurfaceType[];
 
 export const ABILITY_IDS = [
   'kinetic_boost',
@@ -36,7 +36,7 @@ export const STREAK_IDS = [
 ] as const satisfies readonly StreakId[];
 
 export const STEP_VARIANTS = [1, 2, 3, 4] as const;
-export const IMPACT_VARIANTS = [1, 2, 3] as const;
+export const IMPACT_VARIANTS = [1, 2, 3, 4] as const;
 export type StepVariant = (typeof STEP_VARIANTS)[number];
 export type ImpactVariant = (typeof IMPACT_VARIANTS)[number];
 
@@ -83,7 +83,15 @@ export const WEAPON_FOLEY_KEYS = [
   'inspect_metal',
   'melee_swoosh',
   'melee_hit',
+  'ads_in',
+  'ads_out',
 ] as const;
+
+/** Roce del equipo que acompaña a cada paso, según el ritmo. */
+export const GEAR_KEYS = ['gear_stealth', 'gear_walk', 'gear_sprint'] as const;
+
+/** Casquillos al caer: vaina de latón por tipo de suelo y cartucho de escopeta. */
+export const CASING_KEYS = ['casing_hard', 'casing_metal', 'casing_wood', 'casing_soft', 'casing_water', 'casing_hull'] as const;
 
 export const MOVEMENT_KEYS = ['jump', 'land_soft', 'land_hard', 'mantle_cloth', 'mantle_metal'] as const;
 
@@ -99,12 +107,18 @@ export function slideFamilyOf(s: SurfaceType): SlideFamily {
     case 'water':
       return 'water';
     case 'dirt':
+    case 'gravel':
     case 'snow':
     case 'sand':
       return 'soft';
     default:
       return 'hard';
   }
+}
+
+export function casingKey(s: SurfaceType, hull = false): (typeof CASING_KEYS)[number] {
+  const f = slideFamilyOf(s);
+  return hull && f !== 'soft' && f !== 'water' ? 'casing_hull' : `casing_${f}`;
 }
 
 export const COMBAT_KEYS = ['body_hit'] as const;
@@ -139,6 +153,20 @@ export const ABILITY_LOOP_KEYS = ['ability_med_station_loop', 'ability_barrier_l
 export const AMBIENT_IDS = ['foundry', 'skyline', 'whiteout', 'terminal', 'mirage', 'blackcurrent'] as const;
 export type AmbientId = (typeof AMBIENT_IDS)[number];
 
+/** Zumbido eléctrico que sustituye al exterior al entrar en un edificio, y sucesos sueltos del ambiente. */
+export const AMBIENT_DETAIL_KEYS = ['amb_hum_loop', 'amb_bird', 'amb_gust', 'amb_city', 'amb_creak', 'amb_drip'] as const;
+export type AmbientDetail = Exclude<(typeof AMBIENT_DETAIL_KEYS)[number], 'amb_hum_loop'>;
+
+/** Qué puede oírse de fondo en cada mapa: al aire libre y bajo techo. */
+export const AMBIENT_EVENTS: Record<AmbientId, { out: readonly AmbientDetail[]; in: readonly AmbientDetail[] }> = {
+  foundry: { out: ['amb_bird', 'amb_city', 'amb_creak', 'amb_gust'], in: ['amb_creak', 'amb_creak', 'amb_drip'] },
+  skyline: { out: ['amb_city', 'amb_city', 'amb_gust', 'amb_bird'], in: ['amb_creak', 'amb_city'] },
+  whiteout: { out: ['amb_gust', 'amb_gust', 'amb_creak'], in: ['amb_creak', 'amb_gust'] },
+  terminal: { out: ['amb_city', 'amb_bird', 'amb_creak'], in: ['amb_drip', 'amb_creak', 'amb_city'] },
+  mirage: { out: ['amb_bird', 'amb_gust', 'amb_bird'], in: ['amb_creak', 'amb_gust'] },
+  blackcurrent: { out: ['amb_gust', 'amb_creak'], in: ['amb_creak', 'amb_drip'] },
+};
+
 export const MUSIC_KEYS = ['music_menu', 'music_stinger_end'] as const;
 
 type Step = `step_${SurfaceType}_${StepVariant}`;
@@ -159,6 +187,9 @@ export type SoundKey =
   | (typeof STREAK_EXTRA_KEYS)[number]
   | (typeof ABILITY_LOOP_KEYS)[number]
   | (typeof MUSIC_KEYS)[number]
+  | (typeof GEAR_KEYS)[number]
+  | (typeof CASING_KEYS)[number]
+  | (typeof AMBIENT_DETAIL_KEYS)[number]
   | Step
   | SprintStep
   | Impact
@@ -170,7 +201,7 @@ export type SoundKey =
 
 export const stepKey = (s: SurfaceType, v: number, sprint = false): SoundKey =>
   `${sprint ? 'sprint' : 'step'}_${s}_${((((v | 0) % 4) + 4) % 4) + 1}` as SoundKey;
-export const impactKey = (s: SurfaceType, v: number): SoundKey => `impact_${s}_${((((v | 0) % 3) + 3) % 3) + 1}` as SoundKey;
+export const impactKey = (s: SurfaceType, v: number): SoundKey => `impact_${s}_${((((v | 0) % 4) + 4) % 4) + 1}` as SoundKey;
 export const bounceKey = (s: SurfaceType): SoundKey => `grenade_bounce_${s}` as SoundKey;
 export const abilityKey = (id: AbilityId): SoundKey => `ability_${id}` as SoundKey;
 export const streakKey = (id: StreakId): SoundKey => `streak_${id}` as SoundKey;
@@ -187,6 +218,9 @@ export function allSoundKeys(): SoundKey[] {
     ...STREAK_EXTRA_KEYS,
     ...ABILITY_LOOP_KEYS,
     ...MUSIC_KEYS,
+    ...GEAR_KEYS,
+    ...CASING_KEYS,
+    ...AMBIENT_DETAIL_KEYS,
   ];
   for (const s of SURFACES) {
     for (const v of STEP_VARIANTS) {
@@ -218,6 +252,7 @@ export function resolveAmbient(theme: string | null | undefined): AmbientId | nu
       return 'whiteout';
     case 'rain':
       return 'blackcurrent';
+    case 'range':
     case 'dust':
       return 'mirage';
     case 'embers':

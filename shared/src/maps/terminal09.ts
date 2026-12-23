@@ -16,7 +16,7 @@ const MATERIALS = palette({
   platform: mat('#7a7f86', 'tiles', { tile: 1.2 }),
   platform_edge: mat('#d8b31c', 'hazard', { tile: 0.6 }),
   hall_floor: mat('#8a8f96', 'tiles', { tile: 2 }),
-  ballast: mat('#3b3734', 'dirt', { tile: 2 }),
+  ballast: mat('#3b3734', 'dirt', { tile: 2, surface: 'gravel' }),
   rail: mat('#9aa1a8', 'metal', { tile: 2 }),
   wall_inner: mat('#69747f', 'panel', { tile: 3, surface: 'concrete' }),
   wall_outer: mat('#525b64', 'concrete', { tile: 4 }),
