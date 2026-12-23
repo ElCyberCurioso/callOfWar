@@ -5,6 +5,14 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 ## [0.1.0] — Sin publicar (en desarrollo, 2026-12-22)
 
 ### Añadido
+- **Acabado realista** ([docs/VISUALS.md](docs/VISUALS.md)): 16 texturas escaneadas CC0, luz indirecta calculada al cargar, exposición
+  automática, gradación de «cámara de combate» (ajuste nuevo), desenfoque leve al apuntar, sombras de contacto en ultra; suciedad, desgaste,
+  calcomanías, escombros, vegetación con viento, humo y polvo; armas, soldados y brazos rehechos.
+- **Equipos sin GPU**: en el primer arranque la calidad se elige según el equipo (`verylow` si WebGL lo dibuja la CPU, `low` con 4 núcleos
+  o menos); sin GPU el menú usa un fondo estático y sin desenfoques. Los ajustes ya guardados no cambian.
+- **Pantalla de un color liso al entrar en partida**: los shaders de Babylon se descargaban sueltos con la partida en marcha y, si fallaban, no se
+  dibujaba nada. Ahora van en un fichero que se carga con el motor (`client/vite/babylonShaders.ts`). Si alguno no compila, aparece un aviso.
+- **Pausa**: soltar el puntero justo después de capturarlo (Esc al reanudar, con pocos fps) ahora siempre abre el menú de pausa.
 - **Monorepo** (npm workspaces): `shared`, `client`, `server`; contratos compartidos de contenido, mapas, juego y protocolo.
 - **`shared/src/content`**: 18 armas (7 clases), 23 accesorios, 12 ventajas, 8 habilidades, 10 rachas, 11 equipamientos, 10 modos,
   hardcore, 10 mutadores, puntuación y 15 medallas, progresión (55 niveles, prestigio, 25 niveles de arma), 56 desafíos permanentes

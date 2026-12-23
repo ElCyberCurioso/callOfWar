@@ -12,6 +12,7 @@
  */
 import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { Color3 } from '@babylonjs/core/Maths/math.color';
+import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
 import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { SpotLight } from '@babylonjs/core/Lights/spotLight';
@@ -152,10 +153,15 @@ export function buildWeaponMesh(
         return mats.beam;
     }
   };
+  // `verylow`: finishes and edge wear are baked relative to the colour of each layer
+  const baseOf = (l: WeaponLayer): Color3 | null => {
+    const m = matOf(l);
+    return m instanceof StandardMaterial ? m.diffuseColor : null;
+  };
   const wg = new WeaponGeo(lod, (l) => {
     const m = matOf(l);
     return m ? layerUvScale(assets, m, l) : 1;
-  });
+  }, mats.body instanceof StandardMaterial ? baseOf : null);
   const body = def.model.body;
   const layout = body === 'pistol' || body === 'revolver' || body === 'machine_pistol' ? buildHandgun(wg, def, att) : buildLongGun(wg, def, att);
 

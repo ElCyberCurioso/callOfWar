@@ -15,8 +15,9 @@ El juego está implementado y probado **en local**. No está desplegado ni se ha
 | Controles del anfitrión, votaciones, amigos, torneos 1 contra 1, eventos | ✅ | Sin probar en navegador: reinicio, expulsión y traspaso de anfitrión, varios tipos de votación, torneos de más de dos jugadores, partida puntuable completa con cuenta |
 | Voz WebRTC | 🟡 | Probada en un mismo equipo. Sin STUN/TURN fallará a menudo entre redes domésticas (`VITE_ICE_SERVERS`) |
 | Service Worker | ✅ | Arranque y entrenamiento sin servidor, actualización de versión |
-| Miras, iluminación y rendimiento | ✅ con pendientes | Antebrazos de pistola y culatas anchas al apuntar; contraste muy bajo en los peores puntos de MIRAGE, BLACK CURRENT y campo de tiro |
-| Workflows de GitHub Actions | ⬜ | Nunca ejecutados |
+| Miras y rendimiento | ✅ con pendientes | Contraste muy bajo de los enemigos en puntos sueltos de todos los mapas (diferencia de luminancia < 1) |
+| Acabado realista | ✅ con pendientes | [docs/VISUALS.md](docs/VISUALS.md). Pendiente: medir en gráficas integradas; plantas planas de lejos; caras simples |
+| Workflows de GitHub Actions | 🟡 | Primer push: servidor ✅ (despliegue omitido), Pages ❌ (Pages sin activar en el repositorio), E2E ❌. Causa en Chromium: los equipos sin tarjeta gráfica empezaban con calidad media (2–3 fps). Corregido y probado en local imitando ese entorno; falta confirmarlo en GitHub |
 
 ## Pruebas realizadas (2026-12-22)
 
@@ -24,10 +25,11 @@ El juego está implementado y probado **en local**. No está desplegado ni se ha
 |---|---|
 | `npm ci` y `npm run build` en una copia limpia | ✅, 0 vulnerabilidades en `npm audit` |
 | `npm run typecheck` | ✅ |
-| `npm test` (unitarias e integración) | ✅ 620/620 |
-| E2E Edge | ✅ 48/48 |
-| E2E Chromium | ✅ 48/48, dos pasadas seguidas |
-| E2E Firefox, CI | No ejecutados |
+| `npm test` (unitarias e integración) | ✅ 678/678 |
+| E2E Edge | ✅ 48/48 (antes de los últimos cambios: texturas de soldados, arreglo de los shaders) |
+| E2E Chromium | ✅ 50/50 |
+| E2E Firefox en local | No ejecutado |
+| E2E en CI (GPU por software) | 🟡 Corregido para Chromium y probado en local (4 núcleos, sin tarjeta gráfica); Firefox sin investigar |
 
 Rendimiento, red y carga: [PERFORMANCE.md](PERFORMANCE.md) y [docs/NETWORKING.md](docs/NETWORKING.md).
 

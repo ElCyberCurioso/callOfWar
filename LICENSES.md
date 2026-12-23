@@ -1,14 +1,41 @@
 # LICENSES — Recursos y licencias
 
-ZERO FRONT no incluye recursos de terceros protegidos. Todo el contenido audiovisual se genera
-proceduralmente en tiempo de ejecución a partir de código original de este repositorio.
+ZERO FRONT no incluye recursos de terceros protegidos. El contenido audiovisual se genera
+proceduralmente a partir de código original de este repositorio, salvo las texturas escaneadas de
+la siguiente tabla, que son de dominio público (CC0).
+
+## Texturas escaneadas (CC0)
+
+Procedencia: [Poly Haven](https://polyhaven.com), licencia [CC0 1.0](https://polyhaven.com/license)
+(uso comercial y redistribución permitidos, atribución no requerida). Descargadas el 2026-12-22 a 1K
+(color, normal GL y AO/rugosidad/metal) y procesadas con `tools/textures/prepare.py`: se igualan color y
+exposición, se calcula la altura a partir del normal y se guardan en WebP en `client/public/textures/`.
+
+| Fichero | Recurso original |
+|---|---|
+| concrete | https://polyhaven.com/a/concrete_wall_008 |
+| concreteFloor | https://polyhaven.com/a/concrete_floor_worn_001 |
+| asphalt | https://polyhaven.com/a/asphalt_02 |
+| brick | https://polyhaven.com/a/red_brick_03 |
+| panel | https://polyhaven.com/a/box_profile_metal_sheet |
+| plates | https://polyhaven.com/a/metal_plate |
+| metal | https://polyhaven.com/a/blue_metal_plate |
+| rust | https://polyhaven.com/a/rusty_metal_02 |
+| wood | https://polyhaven.com/a/weathered_planks |
+| snow | https://polyhaven.com/a/snow_02 |
+| sand | https://polyhaven.com/a/sand_01 |
+| dirt | https://polyhaven.com/a/brown_mud_dry |
+| tiles | https://polyhaven.com/a/large_grey_tiles |
+| linen | https://polyhaven.com/a/rough_linen |
+| jersey | https://polyhaven.com/a/cotton_jersey |
+| leather | https://polyhaven.com/a/fabric_leather_02 |
 
 ## Recursos propios (generados por código)
 
 | Recurso | Procedencia | Autor | Licencia | Atribución |
 |---|---|---|---|---|
 | Modelos 3D de armas, operadores, props y mapas | Geometría procedural (`client/src/render`, `shared/src/maps`) | Proyecto ZERO FRONT | Igual que el código del proyecto | No requerida |
-| Texturas (hormigón, metal, camuflajes, cielo…) | Generadas con Canvas 2D (`client/src/engine/assets.ts`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
+| Resto de texturas (camuflajes, desgaste, calcomanías, cielo, efectos…) | Generadas por código (`client/src/engine`, `client/src/render`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
 | Efectos de sonido, ambiente y música | Síntesis con Web Audio API (`client/src/audio`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
 | Emblemas, iconos y tarjetas | Dibujados por código (SVG/Canvas) | Proyecto ZERO FRONT | Igual que el código | No requerida |
 | Tipografía | Fuentes del sistema (`system-ui`, `Segoe UI`, `Roboto`, monospace) | Sistema operativo del usuario | N/A (no se distribuyen) | No requerida |

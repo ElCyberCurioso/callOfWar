@@ -11,6 +11,8 @@ import { MemoryStore } from '../persistence/kv';
 import { defaultSettings, sanitizeSettings, type Settings } from '../settings/model';
 import { createProfile, type ProfileData } from '../progression/model';
 import { detectLanguage, setLanguage } from '../localization';
+import { detectRecommendedPreset } from '../engine/graphicsSettings';
+import { probeGl } from '../engine/glProbe';
 
 interface StateEvents { settings: Settings; profile: ProfileData; classes: Array<ClassLoadout | null>; prefs: UiPrefs; blocks: BlockLists; social: SocialPrefs }
 
@@ -31,7 +33,7 @@ let storageKind = 'memory';
 export async function initState(): Promise<void> {
   repos = await Repos.open();
   storageKind = repos.store.kind;
-  settings = await repos.loadSettings(detectLanguage());
+  settings = await repos.loadSettings(detectLanguage(), detectRecommendedPreset(probeGl()));
   profile = await repos.loadProfile();
   classes = await repos.loadClasses();
   prefs = await repos.loadPrefs();

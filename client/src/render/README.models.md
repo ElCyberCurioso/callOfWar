@@ -1,6 +1,6 @@
 # Render: weapons, viewmodel, avatars, menu scene, camera FX
 
-Procedural models and animation for ZERO FRONT. Every mesh is generated in code (no asset files).
+Procedural models and animation for ZERO FRONT. Every mesh is generated in code; cloth uses CC0 scans. Material values: `docs/VISUALS.md`.
 Units: metres, seconds (or ms where the name says `dtMs`), radians unless the name ends in `Deg`.
 Babylon conventions: left-handed, +Y up, yaw 0 faces +Z, `camera.rotation = (-pitch, yaw, roll)`.
 
@@ -24,9 +24,10 @@ floor in `control`), `perf(map, preset, frames, ads)` and `view(opts)`. Add `?id
 | `weaponModel.ts` | `buildWeaponMesh()` → `WeaponMesh` |
 | `weapon/bodies.ts` | Layout + geometry of the 13 bodies (long guns, handguns, revolver) |
 | `weapon/parts.ts` | Stocks, grips, magazines, muzzle devices, irons, optics, foregrips, laser, light, bipod |
+| `weapon/wsurf.ts`, `weapon/wtex.ts` | Surface shader (finish, edge wear, oil, stipple per vertex) and its two textures |
 | `weapon/wgeo.ts`, `weapon/wmat.ts` | Per-(group, material) geometry batches; weapon materials and camos |
 | `viewmodel.ts` | `ViewModel` (first-person arms + weapon, second camera) |
-| `avatar.ts`, `avatar/*.ts` | `PlayerAvatar` (third-person soldier), skeleton (`rig.ts`), body (`body.ts`), gloved hands (`hands.ts`), materials (`amat.ts`) |
+| `avatar.ts`, `avatar/*.ts` | `PlayerAvatar` (third-person soldier), skeleton (`rig.ts`), body (`body.ts`, `kit.ts`, `head.ts`, `cloth.ts`), vertex shading (`bake.ts`), gloved hands (`hands.ts`), first-person arms (`fpArms.ts`), materials and textures (`amat.ts`, `atex.ts`) |
 | `menuScene.ts` | `MenuScene` (hangar backdrop, operator, armory) |
 | `cameraFx.ts` | Pure camera effects (shake, recoil kick, FOV, head bob, flinch, landing) |
 
@@ -109,8 +110,9 @@ legs towards −Z) — verified with the hitbox overlay of the dev page.
 - `fire()` → `{ pos, dir }` muzzle world (shared vectors) and calls `onShot(pos, dir, suppressed)`.
 - `die(hitDir?)`: buckles, falls along the shot direction, weapon stays in the right hand, fades out after
   ≈3.2 s; `update` with `alive: true` revives. `isDead`, `getHeadPosition(out)`, `drawCalls()`, `dispose()`.
-- Draw calls: 7 body (uniform, vest, gear, skin, gloves, accent, team strip; +1 lens with visor/goggles/heavy
-  helmet) + weapon 5–6 at LOD 1 → measured 13 per avatar.
+- Draw calls: 8–9 for the body at LOD 0 (13–14k triangles), 2 at LOD 1 (under 3k), plus weapon 5–6 at LOD 1.
+- A new look costs 60–110 ms of CPU, then it is cached: call `prepareSoldier()` before the player is needed
+  (`RemotePlayers.prewarm`).
 
 ## MenuScene
 

@@ -36,14 +36,19 @@ import { Material } from '@babylonjs/core/Materials/material';
 import { Scene } from '@babylonjs/core/scene';
 import type { MapBox, MapDef, MapTheme, MaterialDef } from '@zf/shared/types/map';
 import type { Vec3 } from '@zf/shared/types/math';
-import { hexColor, type AssetManager } from '../engine/assets';
+import { PATTERN_SCAN, SCANS, hexColor, type AssetManager, type ScanId } from '../engine/assets';
 import { maxMapLights, useCheapMaterials, type GraphicsSettings } from '../engine/graphicsSettings';
+import { sceneLook } from '../engine/sceneLook';
 import { DEFAULT_TILE_METERS, generateSurface, heightToNormalCanvas, type SurfacePattern } from '../engine/proceduralTextures';
 import { GeoBatch } from './geo';
-import { createSky, type SkyHandle } from './sky';
+import { SkyGradient, createSky, resolveSunDirection, type SkyHandle } from './sky';
 import { addClusteredLight, addGlowMesh, getLightCluster, getSceneGlowLayer, setGroundSampler, setSceneGlowLayer, setSceneShadowGenerator } from './sceneRegistry';
 import { buildProps, type BuiltProps, type WaterRequest } from './props/index';
-import { vertexColor } from './props/common';
+import { PROP_MATERIALS, liftAlbedo, vertexColor, type SurfaceAttach } from './props/common';
+import { bakeLightVolume, sampleVolume, type LightVolume, type ProbeSample, type VolumeBox } from './surface/lightVolume';
+import { SurfacePlugin, SurfaceShared, type Cover } from './surface/surfacePlugin';
+import { buildMapDetails, type MapDetails } from './details/index';
+import { adapt, targetExposure } from './exposure';
 import { buildMinimap, type MinimapData } from './minimap';
 import { WeatherSystem } from './weather';
 
@@ -73,6 +78,8 @@ export interface MapVisual {
   readonly stats: MapVisualStats;
   setGraphics(gfx: GraphicsSettings): void;
   setWeatherEnabled(b: boolean): void;
+  /** Indirect light and sky visibility at a point (null without a light volume): drives the camera exposure. */
+  probe(x: number, y: number, z: number, out: ProbeSample): ProbeSample | null;
   /** Per frame: weather follows the camera, light flicker, water animation, deferred freezing. */
   update(dtMs: number, cameraPos: Vec3 | Vector3): void;
   /** Height of the highest collidable surface at (x, z) at or below fromY (−Infinity if none). */
@@ -131,10 +138,98 @@ export function mapMood(theme: MapTheme, lightDir: Vector3): MapMood {
     hemiDir,
     actorSky,
     actorGround: actorSky.scale(0.55),
-    actorIntensity: theme.night ? 0.55 : 0.3,
+    actorIntensity: theme.night ? 0.75 : 0.4,
     envIntensity: theme.night ? 0.7 : 0.85,
     contrast: 1.0,
   };
+}
+
+/** The sun was as strong as the flat ambient light, which hid every shape: physical surfaces get a stronger one. */
+const SUN_BOOST = 1.7;
+/** Babylon divides sun and lamp light by π for PBR surfaces, but not the ambient light. */
+const DIRECT = 1 / Math.PI;
+
+const COVER_OF: Record<MapTheme['weather'], Cover> = { none: 'none', snow: 'snow', dust: 'sand', embers: 'soot', rain: 'wet' };
+/** Scans without a regular structure: a second offset sample hides the repeats. */
+const UNTILE: ReadonlySet<ScanId> = new Set<ScanId>(['concreteFloor', 'asphalt', 'metal', 'rust', 'snow', 'sand', 'dirt']);
+const LOOSE: ReadonlySet<string> = new Set(['snow', 'sand', 'dirt', 'asphalt', 'wood']);
+
+const volumes = new Map<string, LightVolume>();
+
+/** Light volume of a map (computed once per map and kept: it only depends on the map definition). */
+export function lightVolumeOf(map: MapDef): LightVolume {
+  const hit = volumes.get(map.id);
+  if (hit) return hit;
+  const theme = map.theme;
+  const toSun = resolveSunDirection(theme);
+  const grad = new SkyGradient(theme, toSun);
+  const lin = (c: Color3): [number, number, number] => [c.r, c.g, c.b];
+  const linear = (v: number): number => Math.pow(Math.min(2, v), 2.2);
+  // half of the hue only: a camera's white balance takes the rest out of the shade
+  const soft = (c: readonly number[]): [number, number, number] => {
+    const r = linear(c[0] ?? 0);
+    const g = linear(c[1] ?? 0);
+    const b = linear(c[2] ?? 0);
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return [(r + y) / 2, (g + y) / 2, (b + y) / 2];
+  };
+  // sky radiance keeps its hue; its mean is the theme's ambient light
+  let mean = 0;
+  for (let i = 0; i < 64; i++) {
+    const y = (i + 0.5) / 64;
+    const r = Math.sqrt(1 - y * y);
+    const c = soft(grad.sample(Math.cos(i * 2.4) * r, y, Math.sin(i * 2.4) * r, false));
+    mean += (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 64;
+  }
+  const ambient = Math.max(theme.night ? 0.36 : 0.56, luma(hexColor(theme.ambientColor)) * theme.ambientIntensity);
+  const k = ambient / Math.max(0.01, mean);
+  const boxes: VolumeBox[] = [];
+  for (const b of map.boxes) {
+    const def = map.materials[b.material] ?? FALLBACK_DEF;
+    if (b.visible === false || b.surface === 'water' || (def.alpha ?? 1) < 1 || def.pattern === 'grate') continue;
+    boxes.push({
+      min: b.min,
+      max: b.max,
+      color: lin(liftAlbedo(hexColor(def.albedo).toLinearSpace())),
+      emissive: def.emissive ? lin(hexColor(def.emissive).scale((def.emissiveIntensity ?? 1) * 0.8)) : null,
+    });
+  }
+  const amb = hexColor(theme.ambientColor);
+  const vol = bakeLightVolume({
+    boxes,
+    bounds: map.bounds,
+    sky: (x, y, z) => {
+      const c = soft(grad.sample(x, y, z, false));
+      return [c[0] * k, c[1] * k, c[2] * k];
+    },
+    toSun,
+    sun: lin(hexColor(theme.sunColor, theme.sunIntensity * SUN_BOOST * DIRECT)),
+    lamps: map.lights.map((l) => ({ x: l.pos.x, y: l.pos.y, z: l.pos.z, color: lin(hexColor(l.color, l.intensity * DIRECT)), range: l.range, refDist: l.range * 0.35 })),
+    ambient: lin(amb.scale((0.2 * ambient) / Math.max(0.05, luma(amb)))),
+  });
+  volumes.set(map.id, vol);
+  return vol;
+}
+
+/** Scan of a map box: horizontal concrete slabs use the poured-floor scan instead of the formwork one. */
+function scanOf(def: MaterialDef, b?: MapBox): ScanId | null {
+  if (def.pattern === 'concrete' && b) {
+    const h = b.max.y - b.min.y;
+    if (h < 0.35 * Math.min(b.max.x - b.min.x, b.max.z - b.min.z)) return 'concreteFloor';
+  }
+  return PATTERN_SCAN[def.pattern as SurfacePattern] ?? null;
+}
+
+/** Scanned textures a map needs (materials of its boxes and props). */
+export function mapScans(map: MapDef): ScanId[] {
+  const out = new Set<ScanId>();
+  for (const def of Object.values(map.materials)) {
+    const s = PATTERN_SCAN[def.pattern as SurfacePattern];
+    if (s) out.add(s);
+    if (s === 'concrete') out.add('concreteFloor');
+  }
+  if (map.props.length > 0) for (const p of Object.values(PROP_MATERIALS)) if (p.scan) out.add(p.scan);
+  return [...out];
 }
 
 /** Metallic cap of static map surfaces (see buildStatic). */
@@ -278,6 +373,11 @@ class MapVisualImpl implements MapVisual {
   private time = 0;
   private disposed = false;
   private readonly prevEnv: Scene['environmentTexture'];
+  private surface: SurfaceShared | null = null;
+  private details: MapDetails | null = null;
+  private readonly probeOut: ProbeSample = { light: 0, sky: 0 };
+  private exposure = 0;
+  private readonly prevExposure: number;
 
   constructor(
     readonly scene: Scene,
@@ -304,6 +404,7 @@ class MapVisualImpl implements MapVisual {
     this.hemi.groundColor = mood.hemiGround;
     this.hemi.specular = Color3.Black();
     this.hemi.intensity = mood.hemiIntensity;
+    this.setupSurface();
     this.actors = new HemisphericLight('map-actors', new Vector3(0, 1, 0), scene);
     this.actors.diffuse = mood.actorSky;
     this.actors.groundColor = mood.actorGround;
@@ -311,11 +412,14 @@ class MapVisualImpl implements MapVisual {
     this.actors.intensity = mood.actorIntensity;
     this.actors.includeOnlyWithLayerMask = ACTOR_LAYER;
     this.prevContrast = scene.imageProcessingConfiguration.contrast;
+    this.prevExposure = scene.imageProcessingConfiguration.exposure;
+    this.applyLook();
     scene.imageProcessingConfiguration.contrast = mood.contrast;
+    if (this.surface) scene.imageProcessingConfiguration.exposure = 1.001;
     this.sun = new DirectionalLight('map-sun', lightDir.clone(), scene);
     this.sun.diffuse = hexColor(theme.sunColor);
     this.sun.specular = hexColor(theme.sunColor, 0.6);
-    this.sun.intensity = theme.sunIntensity;
+    this.sun.intensity = theme.sunIntensity * (this.surface ? SUN_BOOST : 1);
     const c = map.bounds;
     const center = new Vector3((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2, (c.min.z + c.max.z) / 2);
     this.sun.position = center.subtract(lightDir.scale(SUN_DISTANCE));
@@ -380,12 +484,30 @@ class MapVisualImpl implements MapVisual {
 
   // ------------------------------------------------------------------ static geometry
 
+  /** Light volume and shared textures of the surface plugin (WebGL2 and PBR only). */
+  private setupSurface(): void {
+    this.surface?.dispose();
+    this.surface = null;
+    if (!this.cheap && (this.scene.getEngine() as { webGLVersion?: number }).webGLVersion !== 1) {
+      const { weather, night } = this.map.theme;
+      this.surface = new SurfaceShared(this.scene, lightVolumeOf(this.map), { cover: COVER_OF[weather], ambientFloor: night ? 0.18 : 0.2, ambientScale: 2.2 });
+    }
+    // the volume lights the static geometry; the flat light stays for actors and effects
+    this.hemi.includeOnlyWithLayerMask = this.surface ? ACTOR_LAYER : 0;
+  }
+
+  private readonly attach: SurfaceAttach = (mat, scan, wear, dirt = 1) => {
+    if (!this.surface || !(mat instanceof PBRMaterial) || mat.pluginManager?.getPlugin('ZfSurface')) return;
+    const has = scan && this.assets.hasScan(scan) ? scan : null;
+    new SurfacePlugin(mat, this.surface, { untile: has !== null && UNTILE.has(has), wear, dirt, scan: has });
+  };
+
   private buildStatic(): BuiltProps {
     const { scene, map, assets, scope } = this;
     const cheap = this.cheap;
     const groups = new Map<string, Group>();
     const waterBoxes: MapBox[] = [];
-    const getGroup = (b: MapBox, def: MaterialDef): Group => {
+    const getGroup = (b: MapBox, def: MaterialDef, scan: ScanId | null): Group => {
       let key: string;
       let kind: Group['kind'];
       if (def.emissive) {
@@ -395,7 +517,7 @@ class MapVisualImpl implements MapVisual {
         key = `a:${b.material}`;
         kind = 'alpha';
       } else {
-        key = `s:${def.pattern}:${q(def.roughness)}:${q(def.metallic)}`;
+        key = `s:${scan ?? def.pattern}:${q(def.roughness)}:${q(def.metallic)}`;
         kind = def.pattern === 'grate' ? 'alphaTest' : 'opaque';
       }
       let g = groups.get(key);
@@ -405,13 +527,14 @@ class MapVisualImpl implements MapVisual {
         if (kind === 'opaque' || kind === 'alphaTest') {
           colors = true;
           mat = assets.material(
-            `${scope}:sig:${def.pattern}:${q(def.roughness)}:${q(def.metallic)}:${cheap ? 'c' : 'p'}`,
+            `${scope}:sig:${scan ?? def.pattern}:${q(def.roughness)}:${q(def.metallic)}:${cheap ? 'c' : 'p'}`,
             {
               color: '#ffffff',
               roughness: q(def.roughness),
               // large metal surfaces only reflect the (dark) sky: capped so walls keep a diffuse term
               metallic: Math.min(MAP_METAL_MAX, q(def.metallic)),
               pattern: def.pattern as SurfacePattern,
+              scan,
               tile: 1,
               alphaTest: kind === 'alphaTest',
               backFaceCulling: kind !== 'alphaTest',
@@ -419,8 +542,11 @@ class MapVisualImpl implements MapVisual {
             },
             scope,
           );
+          const loose = LOOSE.has(def.pattern);
+          this.attach(mat, scan, loose ? 'none' : scan === 'metal' || scan === 'panel' || scan === 'plates' || def.pattern === 'hazard' || def.pattern === 'stripes' ? 'metal' : 'stone', def.pattern === 'snow' ? 0.25 : def.pattern === 'sand' ? 0.4 : 1);
         } else {
           mat = assets.mapMaterial(`${scope}:m:${b.material}:${cheap ? 'c' : 'p'}`, { ...def, metallic: Math.min(MAP_METAL_MAX, def.metallic) }, scope);
+          if (kind === 'alpha') this.attach(mat, null, 'none', 0.35);
         }
         g = { key, mat, geo: new GeoBatch(1), kind, colors };
         groups.set(key, g);
@@ -436,8 +562,9 @@ class MapVisualImpl implements MapVisual {
         continue;
       }
       const def = map.materials[b.material] ?? FALLBACK_DEF;
-      const g = getGroup(b, def);
-      const uv = 1 / tileOf(def);
+      const scan = this.usableScan(scanOf(def, b));
+      const g = getGroup(b, def, scan);
+      const uv = 1 / (scan ? SCANS[scan].tile : tileOf(def));
       if (g.colors) g.geo.aabb(b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z, { uv, color: vertexColor(def.albedo, cheap) });
       else g.geo.aabb(b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z, { uv });
     }
@@ -461,7 +588,9 @@ class MapVisualImpl implements MapVisual {
       for (const b of map.boxes) if (b.visible !== false && b.max.y < lowestTop) lowestTop = b.max.y;
       const deep = gy - lowestTop > 5 || gy - map.bounds.min.y > 12;
       const fake: MapBox = { min: { x: 0, y: 0, z: 0 }, max: { x: 0, y: 0, z: 0 }, material: gm, surface: 'concrete' };
-      const sig = deep ? null : getGroup(fake, { ...def, emissive: undefined, alpha: undefined });
+      const raw = PATTERN_SCAN[def.pattern as SurfacePattern] ?? null;
+      const scan = this.usableScan(raw === 'concrete' ? 'concreteFloor' : raw);
+      const sig = deep ? null : getGroup(fake, { ...def, emissive: undefined, alpha: undefined }, scan);
       // own batch (same material) so the huge exterior quads stay out of the shadow proxy
       const g = sig ? { ...sig, key: `ext:${gm}`, geo: new GeoBatch(1), kind: 'exterior' as const } : null;
       if (g) groups.set(g.key, g);
@@ -470,7 +599,7 @@ class MapVisualImpl implements MapVisual {
       const y0 = gy - 0.5;
       const y1 = gy - 0.03;
       const col = vertexColor(def.albedo, cheap, 0.92);
-      const uv = 1 / tileOf(def);
+      const uv = 1 / (scan ? SCANS[scan].tile : tileOf(def));
       const ring: Array<[number, number, number, number]> = [
         [B.min.x - R, B.min.z - R, B.max.x + R, B.min.z],
         [B.min.x - R, B.max.z, B.max.x + R, B.max.z + R],
@@ -481,7 +610,7 @@ class MapVisualImpl implements MapVisual {
     }
 
     // props
-    const props = buildProps(scene, map.props, assets, this.gfx, scope, this.root, hashSeed(map.id));
+    const props = buildProps(scene, map.props, assets, this.gfx, scope, this.root, hashSeed(map.id), this.attach);
 
     // meshes from groups
     const shadowBatches: GeoBatch[] = [];
@@ -540,9 +669,36 @@ class MapVisualImpl implements MapVisual {
     }
     for (const m of this.glowMeshes) addGlowMesh(scene, m);
     if (this.proxy) addGlowMesh(scene, this.proxy);
+    this.buildDetails();
     this.freezeIn = 30;
     this.frozen = false;
     return props;
+  }
+
+  /** Decals, debris, plants and air: their own scope, so that a preset change can redo them alone. */
+  private buildDetails(): void {
+    this.details = buildMapDetails({
+      scene: this.scene,
+      map: this.map,
+      assets: this.assets,
+      gfx: this.gfx,
+      scope: `${this.scope}:dress`,
+      root: this.root,
+      attach: this.attach,
+      groundAt: (x, z, fromY) => this.grid.ground(x, z, fromY),
+      coverAt: (x, z) => this.grid.coverAt(x, z),
+    });
+  }
+
+  private disposeDetails(): void {
+    this.details?.dispose();
+    this.details = null;
+    this.assets.disposeScope(`${this.scope}:dress`);
+  }
+
+  /** A scan only works with the surface plugin (it applies the paint colour) and once its textures are loaded. */
+  private usableScan(id: ScanId | null): ScanId | null {
+    return id && this.surface && this.assets.hasScan(id) ? id : null;
   }
 
   private buildWater(w: WaterRequest): WaterRt {
@@ -595,6 +751,7 @@ class MapVisualImpl implements MapVisual {
   }
 
   private disposeStatic(): void {
+    this.disposeDetails();
     for (const m of this.staticMeshes) m.dispose(false, false);
     for (const w of this.water) w.mesh.dispose(false, false);
     this.proxy?.dispose(false, false);
@@ -635,7 +792,8 @@ class MapVisualImpl implements MapVisual {
 
   private applyShadows(): void {
     const want = this.gfx.shadows;
-    const size = want === 'high' ? 2048 : 1024;
+    const ultra = want === 'high' && this.gfx.preset === 'ultra';
+    const size = ultra ? 4096 : want === 'high' ? 2048 : 1024;
     if (want === 'off') {
       if (this.shadowGen) {
         this.shadowGen.dispose();
@@ -653,11 +811,19 @@ class MapVisualImpl implements MapVisual {
       this.shadowGen = null;
     }
     const sg = new ShadowGenerator(size, this.sun);
-    sg.usePercentageCloserFiltering = true;
-    sg.filteringQuality = want === 'high' ? ShadowGenerator.QUALITY_MEDIUM : ShadowGenerator.QUALITY_LOW;
+    if (ultra) {
+      // sharp at the contact, softer with distance from what casts it
+      sg.useContactHardeningShadow = true;
+      sg.contactHardeningLightSizeUVRatio = 0.006;
+      sg.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
+    } else {
+      sg.usePercentageCloserFiltering = true;
+      sg.filteringQuality = want === 'high' ? ShadowGenerator.QUALITY_HIGH : ShadowGenerator.QUALITY_LOW;
+    }
     sg.bias = 0.0025;
     sg.normalBias = 0.015;
-    sg.darkness = this.map.theme.night ? 0.35 : 0.15;
+    // with the light volume the shade already has its own light: the shadow removes the sun completely
+    sg.darkness = this.surface ? 0 : this.map.theme.night ? 0.35 : 0.15;
     sg.transparencyShadow = false;
     this.shadowGen = sg;
     this.refreshCasters();
@@ -676,7 +842,7 @@ class MapVisualImpl implements MapVisual {
     if (this.gfx.bloom) {
       if (!existing) {
         const gl = new GlowLayer('zf-glow', this.scene, { mainTextureRatio: 0.5, blurKernelSize: 32 });
-        gl.intensity = 0.65;
+        gl.intensity = 0.5;
         this.glow = gl;
         this.ownsGlow = true;
         setSceneGlowLayer(this.scene, gl);
@@ -731,22 +897,68 @@ class MapVisualImpl implements MapVisual {
     const cheap = useCheapMaterials(gfx);
     if (cheap !== this.cheap) {
       this.cheap = cheap;
-      this.disposeStatic();
-      this.assets.disposeScope(this.scope);
-      this.buildSky();
-      this.buildStatic();
-      if (this.shadowGen) {
-        this.shadowGen.dispose();
-        this.shadowGen = null;
+      this.setupSurface();
+      this.sun.intensity = this.map.theme.sunIntensity * (this.surface ? SUN_BOOST : 1);
+      this.rebuildStatic();
+      // leaving `verylow`: the scans were never loaded
+      if (!cheap) {
+        void this.assets.loadScans(mapScans(this.map)).then(() => {
+          if (this.disposed || this.cheap) return;
+          this.rebuildStatic();
+          this.applyShadows();
+        });
       }
-    } else if (prev.drawDistance !== gfx.drawDistance) {
-      this.buildSky();
+    } else {
+      if (prev.drawDistance !== gfx.drawDistance) this.buildSky();
+      if (prev.preset !== gfx.preset || prev.decals !== gfx.decals || prev.weather !== gfx.weather || prev.reduceMotion !== gfx.reduceMotion) {
+        this.disposeDetails();
+        this.buildDetails();
+      }
     }
     this.applyFog();
     if (maxMapLights(prev) !== maxMapLights(gfx) || cheap !== useCheapMaterials(prev)) this.buildMapLights();
     this.applyShadows();
     this.applyGlow();
     this.weather?.setGraphics(gfx);
+  }
+
+  /** Colour grading of the theme (used by the `cinematic` pass). */
+  private applyLook(): void {
+    const { night, weather } = this.map.theme;
+    const look = sceneLook(this.scene);
+    look.saturation = night ? 0.88 : weather === 'dust' ? 0.78 : 0.82;
+    look.contrast = night ? 0 : 0.14;
+    look.shadowTint = night ? [-0.002, 0.002, 0.008] : [-0.002, 0.001, 0.006];
+    look.highlightTint = weather === 'snow' ? [0.985, 1, 1.012] : [1.014, 1, 0.975];
+  }
+
+  private updateExposure(dtMs: number, x: number, y: number, z: number): void {
+    const p = this.probe(x, y, z, this.probeOut);
+    if (!p) return;
+    const t = targetExposure(p, this.map.theme.night ? 0 : this.sun.intensity * DIRECT);
+    this.exposure = this.exposure === 0 ? t : adapt(this.exposure, t, dtMs);
+    // Written without the setter: it would mark every material dirty each frame. Materials read the value when they
+    // are bound; the shader only leaves exposure out if it is exactly 1.
+    (this.scene.imageProcessingConfiguration as unknown as { _exposure: number })._exposure = Math.abs(this.exposure - 1) < 1e-3 ? 1.001 : this.exposure;
+    // actors have their own fill light: without this they would glow in dark places
+    const k = Math.pow(this.exposure, -0.8);
+    this.hemi.intensity = this.mood.hemiIntensity * k;
+    this.actors.intensity = this.mood.actorIntensity * Math.sqrt(k);
+  }
+
+  private rebuildStatic(): void {
+    this.disposeStatic();
+    this.assets.disposeScope(this.scope);
+    this.buildSky();
+    this.buildStatic();
+    if (this.shadowGen) {
+      this.shadowGen.dispose();
+      this.shadowGen = null;
+    }
+  }
+
+  probe(x: number, y: number, z: number, out: ProbeSample): ProbeSample | null {
+    return this.surface ? sampleVolume(this.surface.volume.irradiance, x, y, z, out) : null;
   }
 
   setWeatherEnabled(b: boolean): void {
@@ -759,6 +971,8 @@ class MapVisualImpl implements MapVisual {
     const dt = Math.min(0.1, dtMs / 1000);
     this.time += dt;
     if (this.weatherEnabled) this.weather?.update(dtMs, cameraPos.x, cameraPos.y, cameraPos.z);
+    this.updateExposure(dtMs, cameraPos.x, cameraPos.y, cameraPos.z);
+    this.details?.update(dtMs, cameraPos.x, cameraPos.y, cameraPos.z);
     for (const l of this.lights) {
       if (!l.flicker) continue;
       const t = this.time * 7 + l.phase;
@@ -821,10 +1035,13 @@ class MapVisualImpl implements MapVisual {
       this.sky.dispose();
       this.sky = null;
     }
+    this.surface?.dispose();
+    this.surface = null;
     this.hemi.dispose();
     this.sun.dispose();
     this.actors.dispose();
     this.scene.imageProcessingConfiguration.contrast = this.prevContrast;
+    this.scene.imageProcessingConfiguration.exposure = this.prevExposure;
     setGroundSampler(this.scene, null);
     this.scene.fogMode = Scene.FOGMODE_NONE;
     this.root.dispose(false, true);

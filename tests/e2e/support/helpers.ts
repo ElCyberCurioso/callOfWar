@@ -98,7 +98,9 @@ export async function openMenu(page: Page, name = 'Tester'): Promise<void> {
   await expect(page.locator('.top-meta')).toContainText('Servidor en línea', { timeout: 20_000 });
   // la primera visita pide el nombre de operador
   const dlg = page.getByRole('dialog', { name: 'Bienvenido, operador' });
-  if (await dlg.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) await fillNameIfAsked(page, name);
+  // sin nombre guardado siempre acaba saliendo, aunque en un equipo cargado tarde
+  const timeout = (await page.locator('.top-player .nm').textContent()) === 'Invitado' ? 15_000 : 1000;
+  if (await dlg.waitFor({ state: 'visible', timeout }).then(() => true, () => false)) await fillNameIfAsked(page, name);
 }
 
 /** Fija el nombre del jugador desde el menú (clic en el perfil del encabezado abre el diálogo si hace falta). */

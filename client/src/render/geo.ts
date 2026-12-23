@@ -23,7 +23,14 @@ import type { Node } from '@babylonjs/core/node';
 import type { Scene } from '@babylonjs/core/scene';
 import type { AssetManager } from '../engine/assets';
 
-export type UvMode = 'box' | 'world' | 'keep';
+/**
+ * box = dominant axis of the local normal · world = of the transformed normal · keep = UVs of the shape ·
+ * gun = like world, with u always along the weapon (Z) and lathed shapes unrolled (see PartOpts.arc).
+ */
+export type UvMode = 'box' | 'world' | 'keep' | 'gun';
+
+/** Vertex buffer with the surface data of the weapon materials (see weapon/wsurf.ts). */
+export const GUN_FX_KIND = 'zfGun';
 
 export interface PartOpts {
   /** Vertex colour (only used if the batch is built with vertex colours). */
@@ -34,6 +41,13 @@ export interface PartOpts {
   uv?: number;
   /** UV generation mode (default 'box'). */
   uvMode?: UvMode;
+  /** Mode 'gun': circumference (m) of a cylinder along local Y, unrolled with its own u coordinate. */
+  arc?: number;
+  /**
+   * Weapon surface data written to the {@link GUN_FX_KIND} buffer: finish id, edge wear, grime (+dust, -oil),
+   * grip stipple. The edge factor of bevelled shapes then scales the wear instead of the vertex colour.
+   */
+  fx?: readonly [number, number, number, number];
 }
 
 /** Translation + Euler rotation (radians, Babylon YXZ order) + optional scale. */
@@ -48,6 +62,7 @@ export function under(parent: Matrix, local: Matrix): Matrix {
 
 const tmpV = new Vector3();
 const tmpN = new Vector3();
+const NO_FX = [0, 0, 0, 0] as const;
 
 export class GeoBatch {
   readonly pos: number[] = [];
@@ -56,8 +71,10 @@ export class GeoBatch {
   readonly idx: number[] = [];
   readonly col: number[] = [];
   readonly bones: number[] = [];
+  readonly fx: number[] = [];
   private hasColor = false;
   private hasBones = false;
+  private hasFx = false;
 
   constructor(public uvScale = 1) {}
 
@@ -97,7 +114,10 @@ export class GeoBatch {
     if (o.bone !== undefined) this.hasBones = true;
     // per-vertex factors (worn edges) of our own builders only (Babylon builders may return colours)
     const vcol = EDGE_VD.has(vd) ? vd.colors : null;
-    if (vcol) this.hasColor = true;
+    if (vcol && !o.fx) this.hasColor = true;
+    const fx = o.fx ?? NO_FX;
+    if (o.fx) this.hasFx = true;
+    const along = m.m[12]! + m.m[13]! + m.m[14]!;
     for (let i = 0; i < vcount; i++) {
       const lx = positions[i * 3] ?? 0;
       const ly = positions[i * 3 + 1] ?? 0;
@@ -115,6 +135,14 @@ export class GeoBatch {
       // UVs
       if (mode === 'keep' && vd.uvs) {
         this.uv.push((vd.uvs[i * 2] ?? 0) * scale, (vd.uvs[i * 2 + 1] ?? 0) * scale);
+      } else if (mode === 'gun') {
+        const ax = Math.abs(tmpN.x);
+        const ay = Math.abs(tmpN.y);
+        const az = Math.abs(tmpN.z);
+        if (o.arc && vd.uvs && Math.abs(ny) < 0.75) this.uv.push((ly + along) * scale, (vd.uvs[i * 2] ?? 0) * o.arc * scale);
+        else if (az > ax && az > ay) this.uv.push(tmpV.x * scale, tmpV.y * scale);
+        else if (ax >= ay) this.uv.push(tmpV.z * scale, tmpV.y * scale);
+        else this.uv.push(tmpV.z * scale, tmpV.x * scale);
       } else {
         const ax = Math.abs(mode === 'world' ? tmpN.x : nx);
         const ay = Math.abs(mode === 'world' ? tmpN.y : ny);
@@ -126,7 +154,8 @@ export class GeoBatch {
         else if (ay >= az) this.uv.push(px * scale, pz * scale);
         else this.uv.push(px * scale, py * scale);
       }
-      if (vcol) this.col.push(cr * (vcol[i * 4] ?? 1), cg * (vcol[i * 4 + 1] ?? 1), cb * (vcol[i * 4 + 2] ?? 1), ca);
+      this.fx.push(fx[0], vcol && o.fx ? fx[1] * ((vcol[i * 4] ?? 1) - 1) : 0, fx[2], fx[3]);
+      if (vcol && !o.fx) this.col.push(cr * (vcol[i * 4] ?? 1), cg * (vcol[i * 4 + 1] ?? 1), cb * (vcol[i * 4 + 2] ?? 1), ca);
       else this.col.push(cr, cg, cb, ca);
       this.bones.push(bone);
     }
@@ -146,13 +175,18 @@ export class GeoBatch {
   }
 
   /** Box with a flat chamfer `c` on its 12 edges; the chamfers carry the `edge` brightness factor. */
-  bevelBox(m: Matrix, sx: number, sy: number, sz: number, c: number, edge: number, o?: PartOpts): this {
-    return this.add(bevelBoxVertexData(sx, sy, sz, c, edge), m, o);
+  bevelBox(m: Matrix, sx: number, sy: number, sz: number, c: number, edge: number, o?: PartOpts, round = false): this {
+    return this.add(bevelBoxVertexData(sx, sy, sz, c, edge, round), m, o);
   }
 
   /** {@link prism} with chamfered side outlines (see bevelBox). */
-  bevelPrism(m: Matrix, profile: readonly number[], width: number, c: number, edge: number, o?: PartOpts): this {
-    return this.add(bevelPrismVertexData(profile, width, c, edge), m, o);
+  bevelPrism(m: Matrix, profile: readonly number[], width: number, c: number, edge: number, o?: PartOpts, round = false): this {
+    return this.add(bevelPrismVertexData(profile, width, c, edge, round), m, o);
+  }
+
+  /** Loft through rings of points (see loftVertexData). */
+  loft(m: Matrix, rings: readonly Ring[], lo: LoftOpts, o?: PartOpts): this {
+    return this.add(loftVertexData(rings, lo), m, o);
   }
 
   /** Hollow ring extruded along local Z (tubes you can look through, sight windows). See loopShellVertexData. */
@@ -228,9 +262,11 @@ export class GeoBatch {
     for (const v of other.uv) this.uv.push(v);
     for (const v of other.col) this.col.push(v);
     for (const v of other.bones) this.bones.push(v);
+    for (const v of other.fx) this.fx.push(v);
     for (const i of other.idx) this.idx.push(i + base);
     if (other.hasColor) this.hasColor = true;
     if (other.hasBones) this.hasBones = true;
+    if (other.hasFx) this.hasFx = true;
     return this;
   }
 
@@ -261,6 +297,7 @@ export class GeoBatch {
       mesh.setVerticesData(VertexBuffer.MatricesIndicesKind, mi, false);
       mesh.setVerticesData(VertexBuffer.MatricesWeightsKind, mw, false);
     }
+    if (this.hasFx) mesh.setVerticesData(GUN_FX_KIND, new Float32Array(this.fx), false, 4);
     mesh.material = material;
     if (parent) mesh.parent = parent;
     return mesh;
@@ -343,15 +380,17 @@ class FaceSink {
   readonly nrm: number[] = [];
   readonly col: number[] = [];
   readonly idx: number[] = [];
+  readonly uv: number[] = [];
 
   /** Convex polygon; the winding is chosen so the face points along its normal (Babylon: clockwise front). */
-  face(pts: readonly (readonly [number, number, number])[], n: readonly [number, number, number], c: number, normals?: readonly (readonly [number, number, number])[]): void {
+  face(pts: readonly (readonly [number, number, number])[], n: readonly [number, number, number], c: number, normals?: readonly (readonly [number, number, number])[], uvs?: readonly number[]): void {
     const base = this.pos.length / 3;
     pts.forEach((p, i) => {
       const k = normals?.[i] ?? n;
       this.pos.push(p[0], p[1], p[2]);
       this.nrm.push(k[0], k[1], k[2]);
       this.col.push(c, c, c, 1);
+      if (uvs) this.uv.push(uvs[i * 2] ?? 0, uvs[i * 2 + 1] ?? 0);
     });
     for (let i = 1; i < pts.length - 1; i++) {
       const a = pts[0] as readonly number[];
@@ -376,6 +415,7 @@ class FaceSink {
     vd.normals = this.nrm;
     vd.colors = this.col;
     vd.indices = this.idx;
+    if (this.uv.length > 0) vd.uvs = this.uv;
     EDGE_VD.add(vd);
     return vd;
   }
@@ -387,8 +427,11 @@ const unit = (x: number, y: number, z: number): V3 => {
   return [x / l, y / l, z / l];
 };
 
-/** Box with chamfered edges. Faces keep vertex colour 1; chamfers and corners get `edge`. */
-export function bevelBoxVertexData(sx: number, sy: number, sz: number, c: number, edge: number): VertexData {
+/**
+ * Box with chamfered edges. Faces keep vertex colour 1; chamfers and corners get `edge`. With `round`, the chamfers
+ * blend the normals of the faces they join, so they shade like a rounded edge.
+ */
+export function bevelBoxVertexData(sx: number, sy: number, sz: number, c: number, edge: number, round = false): VertexData {
   const f = new FaceSink();
   const h: V3 = [sx / 2, sy / 2, sz / 2];
   const at = (axis: number, s: number, u: number, v: number): V3 => {
@@ -408,20 +451,20 @@ export function bevelBoxVertexData(sx: number, sy: number, sz: number, c: number
       const hb = h[(a + 1) % 3] as number;
       for (const t of [-1, 1]) {
         const n = at(a, s * Math.SQRT1_2, t * Math.SQRT1_2, 0);
-        f.face([at(a, d, t * u, -v), at(a, d, t * u, v), at(a, d - s * c, t * hb, v), at(a, d - s * c, t * hb, -v)], n, edge);
+        f.face([at(a, d, t * u, -v), at(a, d, t * u, v), at(a, d - s * c, t * hb, v), at(a, d - s * c, t * hb, -v)], n, edge, round ? [at(a, s, 0, 0), at(a, s, 0, 0), at(a, 0, t, 0), at(a, 0, t, 0)] : undefined);
       }
     }
   }
   for (const i of [-1, 1])
     for (const j of [-1, 1])
       for (const k of [-1, 1]) {
-        f.face([[i * h[0], j * (h[1] - c), k * (h[2] - c)], [i * (h[0] - c), j * h[1], k * (h[2] - c)], [i * (h[0] - c), j * (h[1] - c), k * h[2]]], unit(i, j, k), edge);
+        f.face([[i * h[0], j * (h[1] - c), k * (h[2] - c)], [i * (h[0] - c), j * h[1], k * (h[2] - c)], [i * (h[0] - c), j * (h[1] - c), k * h[2]]], unit(i, j, k), edge, round ? [[i, 0, 0], [0, j, 0], [0, 0, k]] : undefined);
       }
   return f.build();
 }
 
 /** Extruded convex polygon (see prismVertexData) whose two side outlines are chamfered. */
-export function bevelPrismVertexData(profile: readonly number[], width: number, c: number, edge: number): VertexData {
+export function bevelPrismVertexData(profile: readonly number[], width: number, c: number, edge: number, round = false): VertexData {
   const n = profile.length / 2;
   const P: [number, number][] = [];
   for (let i = 0; i < n; i++) P.push([profile[i * 2] ?? 0, profile[i * 2 + 1] ?? 0]);
@@ -460,8 +503,133 @@ export function bevelPrismVertexData(profile: readonly number[], width: number, 
     const ip = I[i] as [number, number];
     const iq = I[j] as [number, number];
     for (const s of [-1, 1]) {
-      f.face([[s * (hx - c), p[0], p[1]], [s * (hx - c), q[0], q[1]], [s * hx, iq[0], iq[1]], [s * hx, ip[0], ip[1]]], unit(s, m[0], m[1]), edge);
+      f.face([[s * (hx - c), p[0], p[1]], [s * (hx - c), q[0], q[1]], [s * hx, iq[0], iq[1]], [s * hx, ip[0], ip[1]]], unit(s, m[0], m[1]), edge, round ? [[0, m[0], m[1]], [0, m[0], m[1]], [s, 0, 0], [s, 0, 0]] : undefined);
     }
+  }
+  return f.build();
+}
+
+/** One closed ring of a {@link loftVertexData}. */
+export type Ring = readonly (readonly [number, number, number])[];
+
+export interface LoftOpts {
+  /** Brightness/wear factor of the flagged bands (bevels). */
+  edge: number;
+  /** Close the first / last ring with a flat face. */
+  cap0?: boolean;
+  cap1?: boolean;
+  /** Bevel flag of every band between two rings (length = rings - 1). */
+  rows?: readonly boolean[];
+  /** Bevel flag of every side of the outline (length = points of a ring). */
+  sides?: readonly boolean[];
+  /** Cosine of the angle over which neighbouring faces are shaded as separate (default 0.72, ~44 degrees). */
+  crease?: number;
+  /** The faces look inwards (bores and other cavities). */
+  inside?: boolean;
+}
+
+/**
+ * Surface through a list of rings with the same number of points: receivers, grips, stocks, barrels with a hollow bore
+ * (the rings may turn back inside). The winding is fixed from the enclosed volume. Bevel bands take the normals of the
+ * faces they join (rounded edge look). UVs are metres: u along the rings, v around.
+ */
+export function loftVertexData(rings: readonly Ring[], o: LoftOpts): VertexData {
+  const f = new FaceSink();
+  const m = rings.length;
+  const n = rings[0]?.length ?? 0;
+  const crease = o.crease ?? 0.72;
+  const P = (i: number, j: number): V3 => (rings[i] as Ring)[((j % n) + n) % n] as V3;
+  // enclosed volume (closed by both end fans) gives the orientation
+  let vol = 0;
+  const det = (a: V3, b: V3, c: V3): number => a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+  for (let i = 0; i < m - 1; i++)
+    for (let j = 0; j < n; j++) vol += det(P(i, j), P(i, j + 1), P(i + 1, j + 1)) + det(P(i, j), P(i + 1, j + 1), P(i + 1, j));
+  for (let j = 1; j < n - 1; j++) vol += det(P(0, 0), P(0, j + 1), P(0, j)) + det(P(m - 1, 0), P(m - 1, j), P(m - 1, j + 1));
+  const sg = vol < 0 !== (o.inside ?? false) ? -1 : 1;
+  const polyN = (i: number, s: number): V3 => {
+    const q: V3 = [0, 0, 0];
+    for (let j = 0; j < n; j++) {
+      const a = P(i, j);
+      const b = P(i, j + 1);
+      q[0] += (a[1] - b[1]) * (a[2] + b[2]);
+      q[1] += (a[2] - b[2]) * (a[0] + b[0]);
+      q[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    return unit(q[0] * s, q[1] * s, q[2] * s);
+  };
+  const capN = [o.cap0 ? polyN(0, -sg) : null, o.cap1 ? polyN(m - 1, sg) : null];
+  const face: (V3 | null)[] = [];
+  for (let i = 0; i < m - 1; i++)
+    for (let j = 0; j < n; j++) {
+      const a = P(i, j);
+      const b = P(i, j + 1);
+      const c = P(i + 1, j + 1);
+      const d = P(i + 1, j);
+      const ux = c[0] - a[0];
+      const uy = c[1] - a[1];
+      const uz = c[2] - a[2];
+      const vx = d[0] - b[0];
+      const vy = d[1] - b[1];
+      const vz = d[2] - b[2];
+      const k: V3 = [(uy * vz - uz * vy) * sg, (uz * vx - ux * vz) * sg, (ux * vy - uy * vx) * sg];
+      face.push(Math.hypot(k[0], k[1], k[2]) > 1e-12 ? unit(k[0], k[1], k[2]) : null);
+    }
+  const at = (i: number, j: number): V3 | null => (i < 0 ? (capN[0] as V3 | null) : i >= m - 1 ? (capN[1] as V3 | null) : (face[i * n + (((j % n) + n) % n)] ?? null));
+  const flagged = (i: number, j: number): boolean => i >= 0 && i < m - 1 && (o.rows?.[i] === true || o.sides?.[((j % n) + n) % n] === true);
+  const normal = (i: number, j: number, vi: number, vj: number): V3 => {
+    const own = at(i, j) as V3;
+    const bevel = flagged(i, j);
+    const s: V3 = [0, 0, 0];
+    let cnt = 0;
+    for (const qi of [vi - 1, vi])
+      for (const qj of [vj - 1, vj]) {
+        const q = at(qi, qj);
+        if (!q || flagged(qi, qj)) continue;
+        if (!bevel && q[0] * own[0] + q[1] * own[1] + q[2] * own[2] < crease) continue;
+        // a cap counts once although both of its columns look at it
+        const w = qi < 0 || qi >= m - 1 ? 0.5 : 1;
+        s[0] += q[0] * w;
+        s[1] += q[1] * w;
+        s[2] += q[2] * w;
+        cnt++;
+      }
+    return cnt > 0 && Math.hypot(s[0], s[1], s[2]) > 1e-3 ? unit(s[0], s[1], s[2]) : own;
+  };
+  // metres along (between ring centres) and around
+  const mid = rings.map((r): V3 => {
+    const c: V3 = [0, 0, 0];
+    for (const p of r) for (let k = 0; k < 3; k++) c[k as 0] += (p[k as 0] as number) / n;
+    return c;
+  });
+  let u = mid[0]?.[2] ?? 0;
+  for (let i = 0; i < m - 1; i++) {
+    const a = mid[i] as V3;
+    const b = mid[i + 1] as V3;
+    const r0 = P(i, 0);
+    const r1 = P(i + 1, 0);
+    const du = Math.max(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), Math.hypot(r1[0] - r0[0], r1[1] - r0[1], r1[2] - r0[2]) * 0.7);
+    let v = 0;
+    for (let j = 0; j < n; j++) {
+      const p = P(i, j);
+      const q = P(i, j + 1);
+      const p1 = P(i + 1, j);
+      const q1 = P(i + 1, j + 1);
+      const dv = Math.max(Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]), Math.hypot(q1[0] - p1[0], q1[1] - p1[1], q1[2] - p1[2]));
+      const k = at(i, j);
+      if (k) {
+        f.face([p, q, q1, p1], k, flagged(i, j) ? o.edge : 1, [normal(i, j, i, j), normal(i, j, i, j + 1), normal(i, j, i + 1, j + 1), normal(i, j, i + 1, j)], [u, v, u, v + dv, u + du, v + dv, u + du, v]);
+      }
+      v += dv;
+    }
+    u += du;
+  }
+  for (const e of [0, 1] as const) {
+    const k = capN[e];
+    if (!k) continue;
+    const r = rings[e === 0 ? 0 : m - 1] as Ring;
+    const uv: number[] = [];
+    for (const p of r) uv.push(Math.abs(k[2]) > 0.6 ? p[0] : p[2], Math.abs(k[1]) > 0.6 ? p[0] : p[1]);
+    f.face(r as V3[], k, 1, undefined, uv);
   }
   return f.build();
 }

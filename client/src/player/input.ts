@@ -245,10 +245,12 @@ export class InputController {
       const now = doc.pointerLockElement === this.o.canvas;
       const was = this.locked;
       this.locked = now;
-      if (was && !now) {
+      if (!now && (was || this.wantLock)) {
+        // `wantLock` sin `was`: se concedió y se perdió antes de este aviso (Esc nada más capturar, con pocos fps).
         this.o.mapper.releaseAll();
-        if (!this.releasing) this.o.onPauseRequest();
+        if (!this.releasing) { this.wantLock = false; this.o.onPauseRequest(); }
       }
+      if (now) this.wantLock = false;
       this.releasing = false;
     };
     doc.addEventListener('pointerlockchange', plc);
@@ -277,7 +279,7 @@ export class InputController {
     try {
       const r = c.requestPointerLock({ unadjustedMovement: true });
       if (r && typeof (r as Promise<void>).catch === 'function') {
-        (r as Promise<void>).catch(() => { try { const r2 = c.requestPointerLock(); if (r2 && typeof (r2 as Promise<void>).catch === 'function') (r2 as Promise<void>).catch(() => undefined); } catch { /* sin pointer lock */ } });
+        (r as Promise<void>).catch(() => { this.wantLock = true; try { const r2 = c.requestPointerLock(); if (r2 && typeof (r2 as Promise<void>).catch === 'function') (r2 as Promise<void>).catch(() => undefined); } catch { /* sin pointer lock */ } });
       }
     } catch {
       try { c.requestPointerLock(); } catch { /* sin pointer lock */ }
@@ -286,6 +288,8 @@ export class InputController {
 
   /** Suelta el pointer lock sin abrir la pausa. */
   unlock(): void {
+    this.syncLock();
+    this.wantLock = false;
     if (!this.locked) return;
     this.releasing = true;
     try { document.exitPointerLock(); } catch { /* ignorado */ }
@@ -336,6 +340,5 @@ export class InputController {
     for (const f of this.offs) f();
     this.offs.length = 0;
     this.unlock();
-    void this.wantLock;
   }
 }

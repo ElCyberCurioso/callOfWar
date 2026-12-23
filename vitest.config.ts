@@ -6,6 +6,7 @@ export default defineConfig({
       'shared/src/**/*.test.ts',
       'server/src/**/*.test.ts',
       'client/src/**/*.test.ts',
+      'client/vite/**/*.test.ts',
       'tests/integration/**/*.test.ts',
     ],
     exclude: ['**/node_modules/**', 'tests/e2e/**'],

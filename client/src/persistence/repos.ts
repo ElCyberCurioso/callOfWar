@@ -1,7 +1,8 @@
 /** Repositorios tipados sobre KVStore. Cada `load*` sanea y nunca lanza. */
 import type { ClassLoadout } from '@zf/shared/types/content';
 import { MAX_CUSTOM_CLASSES } from '@zf/shared/content/index';
-import { sanitizeSettings, type Settings, type Lang } from '../settings/model';
+import { SETTINGS_VERSION, sanitizeSettings, type Settings, type Lang } from '../settings/model';
+import type { NamedGraphicsPreset } from '../engine/graphicsSettings';
 import { createProfile, sanitizeProfile, type ProfileData } from '../progression/model';
 import { sanitizeTestBook, type RangeTestBook } from '../range/records';
 import { DebouncedSaver, openStore, runMigrations, type KVStore, type Migration } from './kv';
@@ -81,7 +82,11 @@ export class Repos {
   }
   saveProfile(get: () => ProfileData): void { this.saver.schedule(KEYS.profile, get); }
 
-  async loadSettings(lang: Lang): Promise<Settings> { return sanitizeSettings(await this.read<unknown>(KEYS.settings), lang); }
+  /** `firstPreset`: calidad gráfica inicial si todavía no hay ajustes guardados. */
+  async loadSettings(lang: Lang, firstPreset?: NamedGraphicsPreset): Promise<Settings> {
+    const raw = await this.read<unknown>(KEYS.settings);
+    return sanitizeSettings(raw === undefined && firstPreset ? { version: SETTINGS_VERSION, graphics: { preset: firstPreset } } : raw, lang);
+  }
   saveSettings(get: () => Settings): void { this.saver.schedule(KEYS.settings, get); }
 
   async loadClasses(): Promise<Array<ClassLoadout | null>> {

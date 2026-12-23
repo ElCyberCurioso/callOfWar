@@ -23,7 +23,7 @@ import type { AssetManager } from '../engine/assets';
 import { hexColor } from '../engine/assets';
 import { addShadowCaster } from './sceneRegistry';
 import { Rig } from './avatar/rig';
-import { SOLDIER_BONES, SOLDIER_BOUNDS, buildSoldierBatches, UPPER_ARM_LEN, FORE_ARM_LEN } from './avatar/body';
+import { SOLDIER_BONES, SOLDIER_BOUNDS, buildSoldierParts, UPPER_ARM_LEN, FORE_ARM_LEN } from './avatar/body';
 import { avatarMaterials, relationMat, resolveLook, RELATION_COLORS, type AvatarMaterials, type Relation, type ResolvedLook } from './avatar/amat';
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
@@ -114,6 +114,17 @@ function gait(o: Float32Array, ph: number, amp: number, dx: number, dz: number, 
 }
 
 const IDENT_Q = Quaternion.Identity();
+
+/**
+ * Works out the body of a look before it is needed (60–110 ms each, then cached), so that meeting a player for the
+ * first time does not freeze a frame.
+ */
+export function prepareSoldier(assets: AssetManager, cosmetics: PlayerCosmetics, operator: OperatorDef, lod: 0 | 1): void {
+  const look = resolveLook(cosmetics, operator);
+  // the first soldier of a scene also pays for the skin and cloth textures
+  for (const rel of ['ally', 'enemy'] as const) avatarMaterials(assets, look, rel);
+  buildSoldierParts(assets, look, lod);
+}
 
 export class PlayerAvatar {
   readonly root: TransformNode;
@@ -211,9 +222,9 @@ export class PlayerAvatar {
   // ================================================================== building
 
   private buildBody(lod: 0 | 1): void {
-    const sb = buildSoldierBatches(this.rig, this.assets, this.mats, this.look, lod);
+    const parts = buildSoldierParts(this.assets, this.look, lod).map((p) => ({ ...p, mat: this.mats[p.key] }));
     const b = SOLDIER_BOUNDS;
-    const meshes = this.rig.buildSkinned(sb.values(), `avatar:lod${lod}`, {
+    const meshes = this.rig.buildSkinned(parts, `avatar:lod${lod}`, {
       min: new Vector3(b.min.x, b.min.y, b.min.z),
       max: new Vector3(b.max.x, b.max.y, b.max.z),
     });
@@ -646,6 +657,9 @@ export class PlayerAvatar {
     setRot('shinR', pose[P.shRrx] as number, 0, 0);
     setRot('footR', pose[P.ftRrx] as number, 0, 0);
 
+    quatRotX((pose[P.shLrx] as number) / 2, rig.node('kneeL').rotationQuaternion as Quaternion);
+    quatRotX((pose[P.shRrx] as number) / 2, rig.node('kneeR').rotationQuaternion as Quaternion);
+
     this.root.computeWorldMatrix(true);
     pel.computeWorldMatrix(true);
     rig.node('spine').computeWorldMatrix(true);
@@ -665,6 +679,11 @@ export class PlayerAvatar {
       setRot('foreArmR', pose[P.faRrx] as number, 0, 0);
       (rig.node('handL').rotationQuaternion as Quaternion).copyFrom(IDENT_Q);
       (rig.node('handR').rotationQuaternion as Quaternion).copyFrom(IDENT_Q);
+    }
+    // elbow helpers: half of the forearm bend (always about X)
+    for (const side of ['L', 'R'] as const) {
+      const q = rig.node(`foreArm${side}`).rotationQuaternion as Quaternion;
+      quatRotX(Math.atan2(q.x, q.w), rig.node(`elbow${side}`).rotationQuaternion as Quaternion);
     }
   }
 

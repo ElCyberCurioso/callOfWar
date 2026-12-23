@@ -13,7 +13,7 @@ import type { Matrix } from '@babylonjs/core/Maths/math.vector';
 import type { Material } from '@babylonjs/core/Materials/material';
 import type { Scene } from '@babylonjs/core/scene';
 import type { MapProp } from '@zf/shared/types/map';
-import type { AssetManager, MatParams } from '../../engine/assets';
+import type { AssetManager, MatParams, ScanId } from '../../engine/assets';
 import { hexColor } from '../../engine/assets';
 import { useCheapMaterials, type GraphicsSettings } from '../../engine/graphicsSettings';
 import { mulberry32, type Rng, type SurfacePattern } from '../../engine/proceduralTextures';
@@ -43,19 +43,24 @@ interface PropMatSpec {
   alphaTest?: boolean;
   normalStrength?: number;
   backFaceCulling?: boolean;
+  /** Scanned texture used on map props (entities keep the light procedural pattern). */
+  scan?: ScanId;
 }
 
+/** Adds the position-dependent surface treatment of the map (light volume, dirt, weather) to a material. */
+export type SurfaceAttach = (mat: Material, scan: ScanId | null, wear: 'none' | 'metal' | 'stone', dirt?: number) => void;
+
 export const PROP_MATERIALS: Record<PropMat, PropMatSpec> = {
-  paint: { pattern: 'grunge', roughness: 0.55, metallic: 0.3, tile: 1.6, normalStrength: 0.6 },
-  metal: { pattern: 'metal', roughness: 0.38, metallic: 0.6, tile: 1.5 },
-  dark: { pattern: 'noise', roughness: 0.7, metallic: 0.25, tile: 1.2, normalStrength: 0.4 },
+  paint: { pattern: 'grunge', roughness: 0.55, metallic: 0.3, tile: 1.6, normalStrength: 0.6, scan: 'metal' },
+  metal: { pattern: 'metal', roughness: 0.38, metallic: 0.6, tile: 1.5, scan: 'metal' },
+  dark: { pattern: 'noise', roughness: 0.7, metallic: 0.25, tile: 1.2, normalStrength: 0.4, scan: 'metal' },
   rubber: { pattern: 'rubber', roughness: 0.92, metallic: 0, tile: 0.5, normalStrength: 0.5 },
-  wood: { pattern: 'wood', roughness: 0.8, metallic: 0, tile: 1.2 },
-  concrete: { pattern: 'concrete', roughness: 0.9, metallic: 0, tile: 2.5 },
+  wood: { pattern: 'wood', roughness: 0.8, metallic: 0, tile: 1.2, scan: 'wood' },
+  concrete: { pattern: 'concrete', roughness: 0.9, metallic: 0, tile: 2.5, scan: 'concreteFloor' },
   grate: { pattern: 'grate', roughness: 0.5, metallic: 0.5, tile: 0.8, alphaTest: true, backFaceCulling: false },
   glass: { pattern: null, roughness: 0.06, metallic: 0.2, tile: 1, alpha: 0.38 },
-  fabric: { pattern: 'fabric', roughness: 0.95, metallic: 0, tile: 0.4, backFaceCulling: false },
-  rust: { pattern: 'rust', roughness: 0.85, metallic: 0.35, tile: 2 },
+  fabric: { pattern: 'fabric', roughness: 0.95, metallic: 0, tile: 0.4, backFaceCulling: false, scan: 'linen' },
+  rust: { pattern: 'rust', roughness: 0.85, metallic: 0.35, tile: 2, scan: 'rust' },
   plastic: { pattern: 'noise', roughness: 0.5, metallic: 0, tile: 1, normalStrength: 0.2 },
   chrome: { pattern: null, roughness: 0.15, metallic: 1, tile: 1 },
 };
@@ -100,7 +105,7 @@ export function propMatKey(scope: string, m: PropMat, cheap: boolean): string {
 }
 
 /** Gets/creates a shared vertex-coloured material (white albedo × vertex colour). */
-export function getPropMaterial(assets: AssetManager, scope: string, m: PropMat, gfx: GraphicsSettings): Material {
+export function getPropMaterial(assets: AssetManager, scope: string, m: PropMat, gfx: GraphicsSettings, attach?: SurfaceAttach): Material {
   const cheap = useCheapMaterials(gfx);
   const spec = PROP_MATERIALS[m];
   const p: MatParams = {
@@ -115,7 +120,13 @@ export function getPropMaterial(assets: AssetManager, scope: string, m: PropMat,
   if (spec.alpha !== undefined) p.alpha = spec.alpha;
   if (spec.alphaTest) p.alphaTest = true;
   if (spec.backFaceCulling === false || (spec.alpha ?? 1) < 1) p.backFaceCulling = false;
-  return assets.material(propMatKey(scope, m, cheap), p, scope);
+  const key = propMatKey(scope, m, cheap);
+  if (!attach || cheap) return assets.material(key, p, scope);
+  if (assets.hasMaterial(key)) return assets.getMaterial(key) as Material;
+  p.scan = spec.scan ?? null;
+  const mat = assets.material(key, p, scope);
+  attach(mat, spec.scan ?? null, m === 'paint' || m === 'metal' || m === 'dark' ? 'metal' : m === 'concrete' ? 'stone' : 'none', m === 'glass' ? 0.3 : m === 'chrome' ? 0.5 : 1);
+  return mat;
 }
 
 /** Gets/creates an emissive material for lamp lenses, screens, strips (keyed by colour). */

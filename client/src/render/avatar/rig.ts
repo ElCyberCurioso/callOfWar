@@ -1,7 +1,7 @@
 /**
  * Code skeleton: a TransformNode hierarchy (one node per bone; rest pose = translations only,
  * identity rotations, limbs hanging along -Y) linked to a Babylon Skeleton so that the whole body
- * is drawn as ONE skinned mesh per material (rigid skinning, 1 influence per vertex).
+ * is drawn as ONE skinned mesh per material (at most 2 influences per vertex).
  *
  * Animate by writing `node(name).rotationQuaternion` / `.position`; the skeleton copies the node
  * transforms every frame. Weapons/effects can be parented to any bone node.
@@ -11,10 +11,13 @@ import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
 import { Skeleton } from '@babylonjs/core/Bones/skeleton';
 import { Bone } from '@babylonjs/core/Bones/bone';
 import { BoundingInfo } from '@babylonjs/core/Culling/boundingInfo';
-import type { Mesh } from '@babylonjs/core/Meshes/mesh';
 import type { Material } from '@babylonjs/core/Materials/material';
 import type { Scene } from '@babylonjs/core/scene';
-import { GeoBatch, tr, under } from '../geo';
+import { VertexBuffer } from '@babylonjs/core/Buffers/buffer';
+import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
+import { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { tr, under } from '../geo';
+import { SkinGeo } from './skinGeo';
 
 export interface BoneSpec {
   name: string;
@@ -25,9 +28,78 @@ export interface BoneSpec {
   z: number;
 }
 
+/** What the geometry builders need from a skeleton: bone indices and rest frames. */
+export interface RestFrames {
+  idx(name: string): number;
+  at(name: string, x?: number, y?: number, z?: number, rx?: number, ry?: number, rz?: number, sx?: number, sy?: number, sz?: number): Matrix;
+  frame(name: string): Matrix;
+}
+
+/** Rest pose of a bone list without any scene object (geometry can be built and cached before the rig). */
+export class RestPose implements RestFrames {
+  private readonly index = new Map<string, number>();
+  private readonly model: Vector3[] = [];
+
+  constructor(specs: readonly BoneSpec[]) {
+    specs.forEach((s, i) => {
+      const p = s.parent ? (this.model[this.idx(s.parent)] as Vector3) : Vector3.Zero();
+      this.model.push(new Vector3(p.x + s.x, p.y + s.y, p.z + s.z));
+      this.index.set(s.name, i);
+    });
+  }
+
+  idx(name: string): number {
+    const i = this.index.get(name);
+    if (i === undefined) throw new Error(`RestPose: unknown bone '${name}'`);
+    return i;
+  }
+
+  at(name: string, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1): Matrix {
+    return under(this.frame(name), tr(x, y, z, rx, ry, rz, sx, sy, sz));
+  }
+
+  frame(name: string): Matrix {
+    const p = this.model[this.idx(name)] as Vector3;
+    return Matrix.Translation(p.x, p.y, p.z);
+  }
+}
+
+/** Finished vertex buffers of one material (shareable between soldiers with the same look). */
+export interface SkinData {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  colors: Float32Array;
+  indices: Uint16Array | Uint32Array;
+  bones: Float32Array;
+  weights: Float32Array;
+}
+
+export function freeze(g: SkinGeo): SkinData {
+  const n = g.bones.length;
+  const bones = new Float32Array(n * 4);
+  const weights = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    const w = g.w2[i] ?? 0;
+    bones[i * 4] = g.bones[i] ?? 0;
+    bones[i * 4 + 1] = g.bone2[i] ?? 0;
+    weights[i * 4] = 1 - w;
+    weights[i * 4 + 1] = w;
+  }
+  return {
+    positions: new Float32Array(g.pos),
+    normals: new Float32Array(g.nrm),
+    uvs: new Float32Array(g.uv),
+    colors: new Float32Array(g.col),
+    indices: n > 65535 ? new Uint32Array(g.idx) : new Uint16Array(g.idx),
+    bones,
+    weights,
+  };
+}
+
 let rigCounter = 0;
 
-export class Rig {
+export class Rig implements RestFrames {
   readonly nodes: TransformNode[] = [];
   readonly skeleton: Skeleton;
   /** Model-space rest joint positions. */
@@ -98,22 +170,35 @@ export class Rig {
   }
 
   /**
-   * Builds one skinned mesh per batch. `bounds` = conservative AABB in rig-root space covering
+   * Builds one skinned mesh per part. `bounds` = conservative AABB in rig-root space covering
    * every pose (skinned bounds are not recomputed per frame).
    */
-  buildSkinned(batches: Iterable<{ key: string; mat: Material; geo: GeoBatch }>, prefix: string, bounds: { min: Vector3; max: Vector3 }): Mesh[] {
+  buildSkinned(parts: Iterable<{ key: string; mat: Material; data: SkinData }>, prefix: string, bounds: { min: Vector3; max: Vector3 }): Mesh[] {
     const out: Mesh[] = [];
-    for (const b of batches) {
-      const mesh = b.geo.build(`${prefix}:${b.key}`, this.scene, b.mat, this.root, { skinned: true });
-      if (!mesh) continue;
+    for (const p of parts) {
+      const d = p.data;
+      if (d.indices.length === 0) continue;
+      const mesh = new Mesh(`${prefix}:${p.key}`, this.scene);
+      const vd = new VertexData();
+      vd.positions = d.positions;
+      vd.normals = d.normals;
+      vd.uvs = d.uvs;
+      vd.colors = d.colors;
+      vd.indices = d.indices;
+      vd.applyToMesh(mesh, false);
+      mesh.setVerticesData(VertexBuffer.MatricesIndicesKind, d.bones, false);
+      mesh.setVerticesData(VertexBuffer.MatricesWeightsKind, d.weights, false);
+      mesh.material = p.mat;
+      mesh.parent = this.root;
       mesh.skeleton = this.skeleton;
-      mesh.numBoneInfluencers = 1;
+      mesh.numBoneInfluencers = 2;
+      mesh.hasVertexAlpha = false;
       mesh.isPickable = false;
       mesh.setBoundingInfo(new BoundingInfo(bounds.min, bounds.max));
       // the bounds are fixed in LOCAL space but must follow the root: with doNotSyncBoundingInfo the
       // body was culled against the place where it was first seen and vanished once the player moved
       mesh.doNotSyncBoundingInfo = false;
-      mesh.metadata = { matKey: b.key };
+      mesh.metadata = { matKey: p.key };
       out.push(mesh);
     }
     return out;
@@ -125,22 +210,15 @@ export class Rig {
   }
 }
 
-/** Per-material batch collection for skinned builds. */
-export class SkinBatches {
-  readonly map = new Map<string, { key: string; mat: Material; geo: GeoBatch }>();
+/** Per-material batch collection for skinned builds (`tile` = metres per texture repeat of each key). */
+export class SkinBatches<K extends string = string> {
+  readonly map = new Map<K, SkinGeo>();
 
-  constructor(private readonly uvScaleOf: (mat: Material) => number) {}
+  constructor(private readonly tile: Readonly<Record<K, number>>) {}
 
-  get(key: string, mat: Material): GeoBatch {
-    let b = this.map.get(key);
-    if (!b) {
-      b = { key, mat, geo: new GeoBatch(this.uvScaleOf(mat)) };
-      this.map.set(key, b);
-    }
-    return b.geo;
-  }
-
-  values(): IterableIterator<{ key: string; mat: Material; geo: GeoBatch }> {
-    return this.map.values();
+  get(key: K): SkinGeo {
+    let g = this.map.get(key);
+    if (!g) this.map.set(key, (g = new SkinGeo(1 / this.tile[key])));
+    return g;
   }
 }

@@ -100,6 +100,21 @@ FOUNDRY a 1280×720, página de medición (no una partida en vivo), pasadas alte
 
 El +12 % en medio anotado antes se midió con otros procesos en marcha y no se reproduce en reposo.
 
+**Acabado realista** ([docs/VISUALS.md](docs/VISUALS.md)). Medido el 2026-12-22, misma página y mismo equipo (RX 7800 XT), FOUNDRY a 1280×720 con
+6 soldados y arma, una pasada de 300 frames por caso sin otras pruebas en marcha:
+
+| Preset | Antes (media / p95) | Ahora (media / p95) | Draw calls |
+|---|---|---|---|
+| Medio | 4,54 / 5,30 ms | 5,46 / 6,40 ms | 231 → 253 |
+| Alto | 4,84 / 5,70 ms | 6,05 / 6,90 ms | 231 → 253 |
+| Ultra | 7,47 / 9,20 ms | 9,49 / 10,20 ms | 347 → 380 |
+
+- **Descarga:** 9,4 MB más de texturas, que el Service Worker guarda en la primera visita, también con presets bajos.
+- **Carga:** luz indirecta 0,2–0,7 s por mapa (con 32 rayos; ahora son 24); detalles 17–28 ms, hasta 148 ms la primera vez.
+- **Soldados:** cada aspecto nuevo cuesta 60–110 ms y el primero hasta 0,6 s. Se preparan en la pantalla de carga (espera máxima
+  1,5 s), y así verlos por primera vez cuesta 3–9 ms en lugar de 60–470 ms.
+- No medido en gráficas integradas ni en equipos de gama media o baja.
+
 ### 1.6 Pruebas automáticas
 
 Recuentos y último resultado en [PROGRESS.md](PROGRESS.md).

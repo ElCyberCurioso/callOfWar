@@ -30,6 +30,8 @@ export interface GraphicsSettings {
   ssao: boolean;
   /** Glow on emissive surfaces (GlowLayer). */
   bloom: boolean;
+  /** Combat-camera look: colour grading, vignette, fine grain and slightly soft edges while aiming. */
+  cinematic: boolean;
   /** 0 = unlimited (vsync). */
   fpsLimit: FpsLimit;
   /** Automatically lowers the internal resolution to hold the target frame rate. */
@@ -57,6 +59,7 @@ type QualityKey =
   | 'antialias'
   | 'ssao'
   | 'bloom'
+  | 'cinematic'
   | 'dynamicResolution'
   | 'weather'
   | 'decals'
@@ -70,6 +73,7 @@ export const QUALITY_KEYS: readonly QualityKey[] = [
   'antialias',
   'ssao',
   'bloom',
+  'cinematic',
   'dynamicResolution',
   'weather',
   'decals',
@@ -94,6 +98,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<NamedGraphicsPreset, Readonly<Gra
     antialias: false,
     ssao: false,
     bloom: false,
+    cinematic: false,
     dynamicResolution: true,
     weather: false,
     decals: false,
@@ -108,6 +113,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<NamedGraphicsPreset, Readonly<Gra
     antialias: true,
     ssao: false,
     bloom: false,
+    cinematic: false,
     dynamicResolution: true,
     weather: true,
     decals: true,
@@ -122,6 +128,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<NamedGraphicsPreset, Readonly<Gra
     antialias: true,
     ssao: false,
     bloom: true,
+    cinematic: true,
     dynamicResolution: true,
     weather: true,
     decals: true,
@@ -136,6 +143,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<NamedGraphicsPreset, Readonly<Gra
     antialias: true,
     ssao: false,
     bloom: true,
+    cinematic: true,
     dynamicResolution: false,
     weather: true,
     decals: true,
@@ -150,6 +158,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<NamedGraphicsPreset, Readonly<Gra
     antialias: true,
     ssao: true,
     bloom: true,
+    cinematic: true,
     dynamicResolution: false,
     weather: true,
     decals: true,
@@ -197,6 +206,7 @@ export function resolveGraphics(partial?: Partial<GraphicsSettings> | null): Gra
     antialias: bool(p.antialias, base.antialias),
     ssao: bool(p.ssao, base.ssao),
     bloom: bool(p.bloom, base.bloom),
+    cinematic: bool(p.cinematic, base.cinematic),
     fpsLimit: oneOf(p.fpsLimit, FPS_LIMITS, base.fpsLimit),
     dynamicResolution: bool(p.dynamicResolution, base.dynamicResolution),
     weather: bool(p.weather, base.weather),
@@ -278,7 +288,8 @@ export function horizontalFovToVerticalRad(hfovDeg: number, referenceAspect = 16
 }
 
 /** Very rough capability heuristic for a first-launch default. */
-export function detectRecommendedPreset(): NamedGraphicsPreset {
+export function detectRecommendedPreset(gl: { software: boolean } = { software: false }): NamedGraphicsPreset {
+  if (gl.software) return 'verylow'; // the CPU draws every pixel: medium runs at 2-3 fps
   if (typeof navigator === 'undefined') return 'medium';
   const nav = navigator as Navigator & { deviceMemory?: number };
   const cores = nav.hardwareConcurrency || 4;

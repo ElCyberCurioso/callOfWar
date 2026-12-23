@@ -15,6 +15,9 @@ body.high-contrast { --line: rgba(255,255,255,.5); --line2: #fff; --panel: rgba(
 #ui-root > * { pointer-events: auto; }
 .bg-fallback { position: fixed; inset: 0; z-index: -1; background: radial-gradient(ellipse at 70% 30%, #232b35 0%, #0d0f12 65%); overflow: hidden; }
 .bg-fallback::before { content: ""; position: absolute; inset: -50%; background: repeating-linear-gradient(60deg, transparent 0 80px, rgba(240,160,32,.04) 80px 81px); animation: drift 40s linear infinite; }
+/* Sin GPU, componer el fondo animado y los desenfoques deja la interfaz a 7 fps. */
+body.no-gpu .bg-fallback::before { animation: none; }
+body.no-gpu * { backdrop-filter: none !important; }
 @keyframes drift { to { transform: translate3d(160px, 90px, 0); } }
 .fx-overlay { position: fixed; inset: 0; z-index: 900; pointer-events: none; background: repeating-linear-gradient(0deg, rgba(0,0,0,.14) 0 1px, transparent 1px 3px); opacity: .35; mix-blend-mode: multiply; }
 body.in-game .fx-overlay { display: none; }

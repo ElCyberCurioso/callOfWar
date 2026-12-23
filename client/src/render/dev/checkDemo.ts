@@ -29,9 +29,10 @@ import { ATTACHMENT_BY_ID, DEFAULT_COSMETICS, OPERATORS, WEAPONS } from '@zf/sha
 import { ALL_MAP_IDS, RANGE_MAP_ID, loadMap } from '@zf/shared/maps/index';
 import { getNavGraph } from '@zf/shared/game/bots/nav';
 import { createGameEngine, type GameEngine } from '../../engine/gameEngine';
-import { AssetManager } from '../../engine/assets';
+import { AssetManager, CLOTH_SCANS } from '../../engine/assets';
+import { sceneLook } from '../../engine/sceneLook';
 import { horizontalFovToVerticalRad, resolveGraphics, type GraphicsSettings, type NamedGraphicsPreset } from '../../engine/graphicsSettings';
-import { buildMapVisual, type MapVisual } from '../mapRenderer';
+import { buildMapVisual, mapScans, type MapVisual } from '../mapRenderer';
 import { PlayerAvatar, type AvatarState } from '../avatar';
 import { ViewModel, VIEWMODEL_LAYER, type ViewModelInput } from '../viewmodel';
 import { resolveSunDirection } from '../sky';
@@ -217,6 +218,7 @@ class CheckRig {
     cam.maxZ = 600;
     cam.fov = horizontalFovToVerticalRad(gfx.fov);
     const map = mapId ? await loadMap(mapId) : null;
+    await assets.loadScans([...(map ? mapScans(map) : []), ...CLOTH_SCANS]);
     const visual = map ? buildMapVisual(scene, map, gfx, assets) : null;
     this.ge.setScene(scene, cam);
     this.stage = { scene, assets, cam, gfx, map, visual, vm: null, avatars: [] };
@@ -391,6 +393,7 @@ class CheckRig {
     } else input.hidden = true;
     const base = Math.tan(horizontalFovToVerticalRad(s.gfx.fov) / 2);
     s.cam.fov = 2 * Math.atan(base * (o.zoom ?? 1 + (zoom - 1) * ads));
+    sceneLook(s.scene).focus = ads;
     this.placeAvatars(s, o.avatars ?? []);
     s.visual?.setWeatherEnabled(o.weather ?? false);
     this.live = input;

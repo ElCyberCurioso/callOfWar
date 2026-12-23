@@ -22,6 +22,7 @@ import type { Scene } from '@babylonjs/core/scene';
 import type { MaterialDef } from '@zf/shared/types/map';
 import type { CamoDef } from '@zf/shared/types/content';
 import { useCheapMaterials, type GraphicsSettings } from './graphicsSettings';
+import { SCANS, type ScanId } from './scans.generated';
 import {
   DEFAULT_TILE_METERS,
   generateCamo,
@@ -34,6 +35,38 @@ import {
 } from './proceduralTextures';
 
 export type { SurfacePattern, SpriteKind } from './proceduralTextures';
+export { SCANS, type ScanId } from './scans.generated';
+
+/** Scanned texture used for each surface pattern of the maps (the rest stay procedural). */
+export const PATTERN_SCAN: Partial<Record<SurfacePattern, ScanId>> = {
+  concrete: 'concrete',
+  asphalt: 'asphalt',
+  brick: 'brick',
+  panel: 'panel',
+  plates: 'plates',
+  metal: 'metal',
+  rust: 'rust',
+  wood: 'wood',
+  snow: 'snow',
+  sand: 'sand',
+  dirt: 'dirt',
+  tiles: 'tiles',
+};
+
+/** Scans worn by soldiers, sleeves and gloves. */
+export const CLOTH_SCANS: readonly ScanId[] = ['linen', 'jersey', 'leather'];
+
+/**
+ * Multiplier that turns a scan into the given linear colour: exact with tint 1; with less, the scan keeps
+ * part of its own hue (brick, rusty metal) and only follows the brightness.
+ */
+export function scanTint(id: ScanId, r: number, g: number, b: number): [number, number, number] {
+  const { mean, tint } = SCANS[id];
+  const y = (R: number, G: number, B: number): number => 0.2126 * R + 0.7152 * G + 0.0722 * B;
+  const k = y(r, g, b) / Math.max(1e-3, y(mean[0], mean[1], mean[2]));
+  const mix = (c: number, m: number): number => k + (c / Math.max(1e-3, m) - k) * tint;
+  return [mix(r, mean[0]), mix(g, mean[1]), mix(b, mean[2])];
+}
 
 /** Parameters for {@link AssetManager.material}. Colours are hex strings ('#rrggbb') or Color3. */
 export interface MatParams {
@@ -71,6 +104,15 @@ export interface MatParams {
   additive?: boolean;
   /** Explicit texture instead of a generated pattern. */
   texture?: BaseTexture | null;
+  /**
+   * Scanned texture set (colour, normal, AO/roughness/metal). Used if it was loaded with `loadScans`;
+   * otherwise `pattern` is the fallback. `roughness` is then the average of the surface.
+   */
+  scan?: ScanId | null;
+  /** AO / roughness / metalness texture (R, G, B) of a procedural surface; multiplies `roughness` and `metallic`. */
+  orm?: BaseTexture | null;
+  /** Normal map of a procedural surface (instead of the pattern's). */
+  bump?: BaseTexture | null;
 }
 
 interface Entry<T> {
@@ -168,6 +210,62 @@ export class AssetManager {
     return this.textures.get(`norm:${pattern}:${this.surfaceSize}`)?.value ?? null;
   }
 
+  // ------------------------------------------------------------------ scanned textures
+
+  /** True if the scan set is loaded. */
+  hasScan(id: ScanId): boolean {
+    return this.textures.has(`scan:${id}:c`);
+  }
+
+  /**
+   * Loads scan sets (call before building materials: a set that is missing falls back to the procedural pattern).
+   * Never rejects: offline or missing files only cost the detail. Nothing is loaded on `verylow`.
+   */
+  async loadScans(ids: Iterable<ScanId>, timeoutMs = 15000): Promise<void> {
+    if (useCheapMaterials(this.gfx)) return;
+    const low = this.gfx.preset === 'low';
+    const aniso = this.gfx.preset === 'ultra' || this.gfx.preset === 'high' ? 8 : 4;
+    const jobs: Promise<void>[] = [];
+    for (const id of new Set(ids)) {
+      if (this.hasScan(id)) continue;
+      // roughness needs no more than 512 px
+      const size = low || !SCANS[id].hi ? 'lo' : 'hi';
+      const files = { c: size, n: size, m: 'lo' } as const;
+      const one = (k: 'c' | 'n' | 'm'): Promise<Texture> =>
+        new Promise((resolve, reject) => {
+          const tex: Texture = new Texture(assetUrl(`textures/${files[k]}/${id}_${k}.webp`), this.scene, {
+            samplingMode: Texture.TRILINEAR_SAMPLINGMODE,
+            onLoad: () => resolve(tex),
+            onError: (msg) => {
+              tex.dispose();
+              reject(new Error(msg ?? 'texture'));
+            },
+          });
+          tex.anisotropicFilteringLevel = aniso;
+        });
+      jobs.push(
+        Promise.all([one('c'), one('n'), one('m')]).then(([c, n, m]) => {
+          if (this.disposed) {
+            for (const t of [c, n, m]) t.dispose();
+            return;
+          }
+          c.hasAlpha = false;
+          this.putTexture(`scan:${id}:n`, n, 'global');
+          this.putTexture(`scan:${id}:m`, m, 'global');
+          this.putTexture(`scan:${id}:c`, c, 'global');
+        }),
+      );
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<PromiseSettledResult<void>[]>((r) => {
+      timer = setTimeout(() => r([]), timeoutMs);
+    });
+    const res = await Promise.race([Promise.allSettled(jobs), limit]);
+    clearTimeout(timer);
+    const bad = res.filter((x) => x.status === 'rejected').length;
+    if (bad > 0) console.warn(`[assets] ${bad} scanned textures unavailable: using procedural ones`);
+  }
+
   /** Camo texture (cached by camo id + colours). */
   camoTexture(camo: CamoDef): BaseTexture | null {
     if (camo.kind === 'solid' || camo.kind === 'metal') return null;
@@ -229,7 +327,8 @@ export class AssetManager {
   material(key: string, p: MatParams, scope = 'global'): Material {
     const hit = this.materials.get(key);
     if (hit) return hit.value;
-    const tile = p.tile ?? (p.pattern ? DEFAULT_TILE_METERS[p.pattern] : 1);
+    const scan = p.scan && this.hasScan(p.scan) ? p.scan : null;
+    const tile = p.tile ?? (scan ? SCANS[scan].tile : p.pattern ? DEFAULT_TILE_METERS[p.pattern] : 1);
     this.uvScales.set(key, 1 / Math.max(0.01, tile));
     const mat = useCheapMaterials(this.gfx) && !p.forcePbr ? this.buildStandard(key, p) : this.buildPbr(key, p);
     this.materials.set(key, { value: mat, scope });
@@ -273,9 +372,22 @@ export class AssetManager {
       tex = this.camoTexture(p.camo);
       if (tex) m.albedoColor = Color3.White();
     }
+    const scan = p.scan && this.hasScan(p.scan) ? p.scan : null;
+    if (scan) {
+      this.applyScan(m, scan, p);
+      tex ??= m.albedoTexture;
+    } else if (p.orm) {
+      m.metallicTexture = p.orm;
+      m.useRoughnessFromMetallicTextureAlpha = false;
+      m.useRoughnessFromMetallicTextureGreen = true;
+      m.useMetallnessFromMetallicTextureBlue = true;
+      m.useAmbientOcclusionFromMetallicTextureRed = true;
+    }
     if (!tex && p.pattern) tex = this.surfaceTexture(p.pattern);
     if (tex) m.albedoTexture = tex;
-    if (p.pattern && (p.normalStrength ?? 1) > 0 && this.gfx.preset !== 'verylow') {
+    if (p.bump) {
+      m.bumpTexture = p.bump;
+    } else if (!scan && p.pattern && (p.normalStrength ?? 1) > 0 && this.gfx.preset !== 'verylow') {
       const n = this.normalTexture(p.pattern);
       if (n) {
         m.bumpTexture = n;
@@ -307,6 +419,33 @@ export class AssetManager {
       m.transparencyMode = Material.MATERIAL_ALPHABLEND;
     }
     return m;
+  }
+
+  /** Scanned colour (unless the material has its own texture), normal and AO/roughness/metal maps. */
+  private applyScan(m: PBRMaterial, id: ScanId, p: MatParams): void {
+    const info = SCANS[id];
+    if (!p.texture && !p.camo) {
+      m.albedoTexture = this.getTexture(`scan:${id}:c`);
+      if (!p.vertexColors) {
+        const lin = (typeof p.color === 'string' ? hexColor(p.color) : p.color).toLinearSpace();
+        const [r, g, b] = scanTint(id, lin.r, lin.g, lin.b);
+        m.albedoColor = new Color3(r, g, b);
+      }
+    }
+    m.bumpTexture = this.getTexture(`scan:${id}:n`);
+    m.metallicTexture = this.getTexture(`scan:${id}:m`);
+    m.useRoughnessFromMetallicTextureAlpha = false;
+    m.useRoughnessFromMetallicTextureGreen = true;
+    m.useAmbientOcclusionFromMetallicTextureRed = true;
+    m.roughness = (p.roughness ?? info.rough) / info.rough;
+    // scans that mark bare metal decide pixel by pixel; surfaces that are metal through and through stay so
+    m.useMetallnessFromMetallicTextureBlue = info.metal && (p.metallic ?? 0) < 0.65;
+    if (m.useMetallnessFromMetallicTextureBlue) m.metallic = 1;
+    if (info.relief > 0 && (this.gfx.preset === 'high' || this.gfx.preset === 'ultra')) {
+      m.useParallax = true;
+      m.useParallaxOcclusion = true;
+      m.parallaxScaleBias = info.relief;
+    }
   }
 
   private buildStandard(key: string, p: MatParams): StandardMaterial {

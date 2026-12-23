@@ -32,7 +32,8 @@ import type { Material } from '@babylonjs/core/Materials/material';
 import type { AttachmentDef, AttachmentSlot, CamoDef, OperatorDef, PlayerCosmetics, WeaponDef, WeaponLoadout } from '@zf/shared/types/content';
 import { ATTACHMENT_BY_ID, CAMO_BY_ID, DEFAULT_COSMETICS, OPERATOR_BY_ID, OPERATORS, WEAPONS, WEAPON_BY_ID } from '@zf/shared/content/index';
 import type { GameEngine } from '../engine/gameEngine';
-import { AssetManager } from '../engine/assets';
+import { AssetManager, CLOTH_SCANS, PATTERN_SCAN } from '../engine/assets';
+import { SCANS } from '../engine/scans.generated';
 import { resolveGraphics, type GraphicsSettings } from '../engine/graphicsSettings';
 import { GeoBatch, tr } from './geo';
 import { createSky } from './sky';
@@ -103,6 +104,9 @@ export class MenuScene {
   private time = 0;
   private nextInspect = 7;
   private disposed = false;
+  /** Hangar, operator and weapon wait for the scanned textures (they arrive within `ready`). */
+  private built = false;
+  readonly ready: Promise<void>;
   private ownsLoop = false;
 
   // camera / orbit state
@@ -161,7 +165,7 @@ export class MenuScene {
     scene.fogMode = Scene.FOGMODE_EXP2;
     scene.fogColor = new Color3(0.07, 0.074, 0.08);
     scene.fogDensity = 0.028;
-    scene.imageProcessingConfiguration.exposure = 1.05;
+    scene.imageProcessingConfiguration.exposure = 1.25;
     scene.imageProcessingConfiguration.vignetteEnabled = true;
     scene.imageProcessingConfiguration.vignetteWeight = 1.6;
     scene.imageProcessingConfiguration.vignetteColor = new Color4(0, 0, 0, 0);
@@ -175,7 +179,6 @@ export class MenuScene {
     scene.activeCamera = cam;
 
     this.buildLighting();
-    this.buildHangar();
 
     // display (armory) nodes
     this.displayRoot = new TransformNode('menu:display', scene);
@@ -188,8 +191,6 @@ export class MenuScene {
     this.operator = OPERATOR_BY_ID[this.cosmetics.operator] ?? (OPERATORS[0] as OperatorDef);
     const def = WEAPONS[0] as WeaponDef;
     this.weaponArgs = { def, atts: [], camo: null };
-    this.rebuildAvatar();
-    this.rebuildDisplay();
     this.setMode('operator');
     this.snapCamera();
 
@@ -198,6 +199,13 @@ export class MenuScene {
       this.ge.setFrameCallback((dt) => this.update(dt));
       this.ownsLoop = true;
     }
+    this.ready = this.assets.loadScans(['concreteFloor', 'panel', 'metal', ...CLOTH_SCANS], 2500).then(() => {
+      if (this.disposed) return;
+      this.built = true;
+      this.buildHangar();
+      this.rebuildAvatar();
+      this.rebuildDisplay();
+    });
   }
 
   // ================================================================== environment
@@ -225,25 +233,25 @@ export class MenuScene {
     );
     sky.root.setEnabled(false);
     if (sky.envTexture) scene.environmentTexture = sky.envTexture;
-    scene.environmentIntensity = 0.45;
+    scene.environmentIntensity = 1.1;
 
     const hemi = new HemisphericLight('menu:hemi', new Vector3(0, 1, 0), scene);
-    hemi.intensity = 0.22;
+    hemi.intensity = 0.3;
     hemi.diffuse = new Color3(0.7, 0.75, 0.82);
     hemi.groundColor = new Color3(0.08, 0.075, 0.07);
     // key: warm, from the high windows (camera-left, above)
     const key = new DirectionalLight('menu:key', new Vector3(0.55, -0.72, -0.42), scene);
     key.position = new Vector3(-5.5, 8, 5);
-    key.intensity = 2.4;
+    key.intensity = 4.6;
     key.diffuse = new Color3(1, 0.88, 0.7);
     key.specular = new Color3(1, 0.9, 0.75);
     // cool rim from behind
     const rim = new DirectionalLight('menu:rim', new Vector3(-0.35, -0.35, 0.87), scene);
-    rim.intensity = 1.5;
+    rim.intensity = 3;
     rim.diffuse = new Color3(0.72, 0.8, 0.95);
     // fill spot (soft) from the front-right
     const fill = new SpotLight('menu:fill', new Vector3(3.5, 3.2, 4.5), new Vector3(-0.55, -0.35, -0.75).normalize(), 1.0, 2, scene);
-    fill.intensity = 18;
+    fill.intensity = 46;
     fill.diffuse = new Color3(0.85, 0.88, 0.95);
     fill.range = 14;
     if (this.gfx.shadows !== 'off') {
@@ -280,7 +288,10 @@ export class MenuScene {
   }
 
   private mat(key: string, color: string, pattern: Parameters<AssetManager['material']>[1]['pattern'], extra: Partial<Parameters<AssetManager['material']>[1]> = {}): Material {
-    return this.assets.material(`menu:${key}`, { color, roughness: 0.8, metallic: 0.1, pattern, ...extra });
+    const scan = key === 'floor' ? 'concreteFloor' : pattern ? PATTERN_SCAN[pattern] : undefined;
+    const p = { color, roughness: 0.8, metallic: 0.1, pattern, ...extra };
+    if (scan && this.assets.hasScan(scan)) Object.assign(p, { scan, tile: SCANS[scan].tile });
+    return this.assets.material(`menu:${key}`, p);
   }
 
   private build(name: string, mat: Material, fill: (g: GeoBatch) => void, receive = true, cast = false): Mesh | null {
@@ -458,6 +469,7 @@ export class MenuScene {
   // ================================================================== subject
 
   private rebuildAvatar(): void {
+    if (!this.built) return;
     if (!this.avatar) {
       this.avatar = new PlayerAvatar(this.scene, this.assets, this.cosmetics, this.operator, 'self', { lod: 0, weaponLod: 0, castShadows: true });
     } else {
@@ -467,6 +479,7 @@ export class MenuScene {
   }
 
   private rebuildDisplay(): void {
+    if (!this.built) return;
     this.display?.dispose();
     const w = buildWeaponMesh(this.scene, this.weaponArgs.def, this.weaponArgs.atts, this.weaponArgs.camo, this.assets, { lod: 0, flashlightLight: false });
     w.root.parent = this.displaySpin;

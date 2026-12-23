@@ -11,9 +11,9 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector';
 import type { Scene } from '@babylonjs/core/scene';
 import type { MapDef } from '@zf/shared/types/map';
 import { createGameEngine, type GameEngine } from '../../engine/gameEngine';
-import { AssetManager } from '../../engine/assets';
+import { AssetManager, CLOTH_SCANS } from '../../engine/assets';
 import { applyPreset, resolveGraphics, type GraphicsSettings, type NamedGraphicsPreset } from '../../engine/graphicsSettings';
-import { buildMapVisual, type MapVisual } from '../mapRenderer';
+import { buildMapVisual, mapScans, type MapVisual } from '../mapRenderer';
 import { createSampleMap } from './sampleMap';
 import { DemoExtras } from './demoExtras';
 
@@ -56,6 +56,7 @@ export async function runRenderDemo(canvas: HTMLCanvasElement): Promise<void> {
   (window as unknown as Record<string, unknown>).zfDemo = { ge, scene, assets };
 
   let map = await loadMapDef(mapId);
+  await assets.loadScans([...mapScans(map), ...CLOTH_SCANS]);
   let visual: MapVisual = buildMapVisual(scene, map, gfx, assets);
   const extras = new DemoExtras(scene, assets, gfx, cam);
   extras.setMap(map, visual);

@@ -125,7 +125,7 @@ npm run test:e2e
 
 - `PW_CHROMIUM_PATH` usa otro Chromium; `PW_WORKERS` cambia el paralelismo; `E2E_SKIP_BUILD=1` reutiliza el build.
 - En local se reutiliza lo que ya escuche en 4273 u 8797 (cuidado con servidores o builds antiguos).
-- Sin GPU (CI o `PW_SOFTWARE_GL=1`) se usa WebGL por software.
+- Sin GPU (CI o `PW_SOFTWARE_GL=1`) se usa WebGL por software: el juego arranca en `verylow`, con menú sin 3D, y `ultra` se prueba a 800×450.
 - El último resultado está en [PROGRESS.md](PROGRESS.md). CI (`.github/workflows/e2e.yml`)
   nunca se ha ejecutado.
 
@@ -195,6 +195,7 @@ docs/        NETWORKING.md · MAPS.md · GAMEPLAY_SIM.md · SPEC_AUDIT.md
 | Síntoma | Causa probable y solución |
 |---|---|
 | "Servidor multijugador no disponible" o "no configurado" | Servidor apagado, build sin `VITE_API_URL`, o `ALLOWED_ORIGINS` no incluye el origen del cliente. Comprueba http://localhost:8787/api/health. Entrenamiento y campo de tiro no necesitan servidor |
+| Fondo de un color liso con el marcador encima | No se han podido preparar los shaders (el juego avisa). Recarga con Ctrl+F5; si pasa con `npm run dev`, para el servidor y arráncalo con `npm run dev -w client -- --force` |
 | Pantalla negra o error de WebGL | Activa la aceleración por hardware, actualiza navegador y drivers; baja el preset gráfico |
 | Rendimiento bajo | Preset inferior o menor escala/resolución en Ajustes → Gráficos |
 | El ratón no mira | Haz clic sobre el juego para capturar el puntero |
@@ -210,7 +211,7 @@ docs/        NETWORKING.md · MAPS.md · GAMEPLAY_SIM.md · SPEC_AUDIT.md
 
 [ROADMAP](ROADMAP.md) · [PROGRESS](PROGRESS.md) · [ARCHITECTURE](ARCHITECTURE.md) · [GAME_DESIGN](GAME_DESIGN.md) ·
 [DEPLOYMENT](DEPLOYMENT.md) · [PERFORMANCE](PERFORMANCE.md) · [CHANGELOG](CHANGELOG.md) · [LICENSES](LICENSES.md) ·
-[docs/NETWORKING](docs/NETWORKING.md) · [docs/MAPS](docs/MAPS.md) · [docs/GAMEPLAY_SIM](docs/GAMEPLAY_SIM.md) · [docs/SPEC_AUDIT](docs/SPEC_AUDIT.md) ·
+[docs/NETWORKING](docs/NETWORKING.md) · [docs/MAPS](docs/MAPS.md) · [docs/GAMEPLAY_SIM](docs/GAMEPLAY_SIM.md) · [docs/VISUALS](docs/VISUALS.md) · [docs/SPEC_AUDIT](docs/SPEC_AUDIT.md) ·
 [server/README](server/README.md) · [shared/src/content](shared/src/content/README.md) · [shared/src/sim](shared/src/sim/README.md) ·
 [shared/src/game](shared/src/game/README.md) · [shared/src/maps](shared/src/maps/README.md) ·
 [client/src/ui](client/src/ui/README.md) · [client/src/audio](client/src/audio/README.md) ·
@@ -218,6 +219,6 @@ docs/        NETWORKING.md · MAPS.md · GAMEPLAY_SIM.md · SPEC_AUDIT.md
 
 ## Licencia y recursos
 
-Todos los recursos audiovisuales son originales y procedurales (ver [LICENSES.md](LICENSES.md), que también lista las licencias de las
+Los recursos audiovisuales son originales y procedurales, salvo 16 texturas escaneadas CC0 de Poly Haven (ver [LICENSES.md](LICENSES.md), que también lista las licencias de las
 dependencias). **El repositorio todavía no incluye un fichero `LICENSE` con la licencia del código**; LICENSES.md los describe como
 "igual que el código del proyecto". Define y añade una licencia antes de publicar el repositorio.

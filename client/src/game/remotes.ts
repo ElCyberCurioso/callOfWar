@@ -13,7 +13,7 @@ import type { OperatorDef } from '@zf/shared/types/content';
 import { PF } from '@zf/shared/types/game';
 import type { Vec3 } from '@zf/shared/types/math';
 import type { AssetManager } from '../engine/assets';
-import { PlayerAvatar, type AvatarState } from '../render/avatar';
+import { PlayerAvatar, prepareSoldier, type AvatarState } from '../render/avatar';
 import type { Relation } from '../render/entities';
 import { attachmentDefs, camoDef, weaponDef } from '../weapons/weaponInfo';
 import { landVolume, MoveSound, newMoveSoundState, stepMoveSounds, type MoveSoundState } from './moveSounds';
@@ -73,6 +73,10 @@ export class RemotePlayers {
   /** Espectador puro: todo lo recibido puede salir en el minimapa. */
   showAll = false;
 
+  private readonly warmQueue: { id: number; lod: 0 | 1 }[] = [];
+  private warming: Promise<void> | null = null;
+  private disposed = false;
+
   constructor(
     private readonly scene: Scene,
     private readonly assets: AssetManager,
@@ -111,11 +115,32 @@ export class RemotePlayers {
     r.avatar.setWeapon(weaponDef(weaponId), wl ? attachmentDefs(wl.attachments) : [], wl ? camoDef(wl.camo) : null);
   }
 
+  /**
+   * Prepara el cuerpo de los jugadores antes de verlos, uno por turno del navegador: hacerlo al aparecer congelaría la
+   * imagen justo entonces. Se resuelve al terminar o al agotar `waitMs`; lo que quede sigue en segundo plano.
+   */
+  prewarm(ids: Iterable<number>, waitMs = 0): Promise<void> {
+    for (const id of ids) for (const lod of [1, 0] as const) this.warmQueue.push({ id, lod });
+    if (!this.warming) {
+      this.warming = (async () => {
+        for (let q = this.warmQueue.shift(); q; q = this.warmQueue.shift()) {
+          await new Promise((r) => setTimeout(r, 0));
+          if (this.disposed) return;
+          const cos = this.roster.get(q.id)?.cosmetics;
+          const op = cos && (OPERATOR_BY_ID[cos.operator] ?? OPERATORS[0]);
+          if (cos && op) prepareSoldier(this.assets, cos, op, q.lod);
+        }
+      })().finally(() => { this.warming = null; });
+    }
+    return Promise.race([this.warming, new Promise<void>((r) => setTimeout(r, waitMs))]);
+  }
+
   /** Cambios de cosméticos/arma en la plantilla. */
   refreshRoster(id: number): void {
     const r = this.map.get(id);
     const re = this.roster.get(id);
-    if (!r || !re) return;
+    if (!re) return;
+    if (!r) { void this.prewarm([id]); return; }
     const op = OPERATOR_BY_ID[re.cosmetics.operator] ?? (OPERATORS[0] as OperatorDef);
     r.avatar.setCosmetics(re.cosmetics, op);
     if (r.weaponId) this.setWeapon(r, r.weaponId);
@@ -282,6 +307,7 @@ export class RemotePlayers {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const r of this.map.values()) r.avatar.dispose();
     this.map.clear();
   }

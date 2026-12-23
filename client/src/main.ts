@@ -8,6 +8,7 @@ import { createGameLauncher } from './game/launcher';
 import { withRoomLoadout } from './game/roomLoadout';
 import { netRoomService } from './net/roomService';
 import { isMockMode } from './core/config';
+import { probeGl } from './engine/glProbe';
 import { registerServiceWorker } from './core/serviceWorker';
 import { t } from './localization';
 import { getProfile } from './core/state';
@@ -22,6 +23,7 @@ async function boot(): Promise<void> {
   registerSceneService(createSceneAdapter());
   registerGameLauncher(createGameLauncher());
   if (!isMockMode()) registerRoomService(withRoomLoadout(netRoomService));
+  document.body.classList.toggle('no-gpu', probeGl().software);
   applySettings(s);
   stateEvents.on('settings', applySettings);
   document.title = 'ZERO FRONT';

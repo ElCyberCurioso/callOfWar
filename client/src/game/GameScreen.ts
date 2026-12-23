@@ -38,7 +38,8 @@ import type { AudioEngine } from '../audio/audioEngine';
 import { getAudioEngine, getGameEngine, adoptGameEngine, restoreMenuScene, whenSceneReady } from '../core/adapters';
 import type { ConnectionState } from '../core/services';
 import { getProfile, getSettings, stateEvents, updatePrefs } from '../core/state';
-import { AssetManager } from '../engine/assets';
+import { AssetManager, CLOTH_SCANS } from '../engine/assets';
+import { sceneLook } from '../engine/sceneLook';
 import type { GameEngine } from '../engine/gameEngine';
 import { horizontalFovToVerticalRad, type GraphicsSettings } from '../engine/graphicsSettings';
 import { t } from '../localization';
@@ -48,7 +49,7 @@ import { FixedStepper, Predictor, type StepResult } from '../player/prediction';
 import { CameraFx } from '../render/cameraFx';
 import { EffectsManager } from '../render/effects';
 import { EntityVisuals, ZoneVisuals, type Relation } from '../render/entities';
-import { buildMapVisual, type MapVisual } from '../render/mapRenderer';
+import { buildMapVisual, mapScans, type MapVisual } from '../render/mapRenderer';
 import { ViewModel, type ViewModelInput } from '../render/viewmodel';
 import type { Settings } from '../settings/model';
 import { modal, toast } from '../ui/components/kit';
@@ -92,6 +93,10 @@ const MIN_RESULTS_MS = 11_000;
 function prefsFrom(s: Settings): InputPrefs {
   return { bindings: s.controls.bindings, adsMode: s.controls.adsMode, crouchMode: s.controls.crouchMode, autoSprint: s.controls.autoSprint };
 }
+
+/** Una partida normal hace cientos de dibujos por fotograma; por debajo de esto, pasado un rato, no se está viendo nada. */
+const MIN_DRAW_CALLS = 10;
+const DRAW_CHECK_MS = 10_000;
 
 export class GameScreen {
   /** Partida activa (una a la vez). */
@@ -323,6 +328,8 @@ export class GameScreen {
     cam.rotationQuaternion = null as unknown as FreeCamera['rotationQuaternion'];
     this.camera = cam;
     this.assets = new AssetManager(scene, gfx);
+    await this.assets.loadScans([...mapScans(this.map), ...CLOTH_SCANS]);
+    if (this.isDisposed()) return;
     this.visual = buildMapVisual(scene, this.map, gfx, this.assets);
     this.world = new CollisionWorld(this.map.boxes);
     this.vm = new ViewModel(scene, cam, this.assets, gfx);
@@ -339,6 +346,8 @@ export class GameScreen {
       slide: (surface, pos, loud) => this.audio()?.playSlide(surface, pos, false, loud),
       oneShot: (key, pos, loud) => this.audio()?.play3D(key, pos, { category: 'footstep', volume: loud }),
     });
+    await this.remotes.prewarm([...this.session.roster.keys()].filter((id) => id !== this.you), 1500);
+    if (this.isDisposed()) return;
     this.remotes.myTeam = this.myTeam;
     this.remotes.teams = this.teams;
     this.remotes.showAll = this.isSpectator;
@@ -416,6 +425,14 @@ export class GameScreen {
     this.hintShown = true;
     this.bgTimer = setInterval(() => { if (document.hidden) this.pump(performance.now(), true); }, 100);
     if (this.devInput) this.installDebug();
+    // Sin shader no hay imagen: que se sepa, en vez de dejar un fondo liso con el marcador encima.
+    // Aquí y no antes: durante la carga nadie lo vería.
+    let warned = false;
+    const warn = (): void => { if (!warned) { warned = true; toast(t('game.drawFailed'), 'error', 300_000); } };
+    const drawErr = ge.onDrawError.addOnce(warn);
+    // Babylon prueba decenas de versiones reducidas de cada shader antes de darlo por perdido: mejor mirar si se dibuja algo.
+    const drawCheck = setTimeout(() => { if (!document.hidden && (ge?.getStats().drawCalls ?? 0) < MIN_DRAW_CALLS) warn(); }, DRAW_CHECK_MS);
+    this.unsubs.push(() => { ge?.onDrawError.remove(drawErr); clearTimeout(drawCheck); });
     // La sala pudo cerrarse o la partida terminar mientras cargaba la escena.
     if (s.lastEnd) this.onEnd(s.lastEnd);
     else if (s.hasLeft || s.connectionState() === 'closed') this.exit('closed');
@@ -1008,6 +1025,7 @@ export class GameScreen {
     else { from.x = this.eye.x; from.y = this.eye.y; from.z = this.eye.z; }
     this.viewFromYaw = taken ? cam.rotation.y : this.viewYaw;
     this.motionBlur?.update(dtMs);
+    sceneLook(this.scene).focus = alive && !taken && !this.settings.accessibility.reduceCameraMotion ? w.adsT : 0;
 
     // 5. mundo
     const serverNow = this.session.serverNow(now);

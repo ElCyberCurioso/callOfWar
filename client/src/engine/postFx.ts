@@ -1,5 +1,5 @@
 /**
- * Camera post-processing driven by GraphicsSettings: FXAA (antialias) and SSAO.
+ * Camera post-processing driven by GraphicsSettings: SSAO, colour grading (cinematic) and FXAA (antialias), in that order.
  * Bloom is implemented per scene with a GlowLayer (see render/sceneRegistry.ts), not here.
  */
 import { FxaaPostProcess } from '@babylonjs/core/PostProcesses/fxaaPostProcess';
@@ -10,10 +10,12 @@ import { Texture } from '@babylonjs/core/Materials/Textures/texture';
 import type { Camera } from '@babylonjs/core/Cameras/camera';
 import type { Scene } from '@babylonjs/core/scene';
 import type { GraphicsSettings } from './graphicsSettings';
+import { GradePass } from './gradePass';
 
 export class PostFx {
   private fxaa: FxaaPostProcess | null = null;
   private ssao: SSAO2RenderingPipeline | null = null;
+  private grade: GradePass | null = null;
   private disposed = false;
 
   constructor(
@@ -26,7 +28,6 @@ export class PostFx {
 
   setGraphics(gfx: GraphicsSettings): void {
     if (this.disposed) return;
-    // SSAO first so FXAA stays last in the chain.
     const eng = this.scene.getEngine() as { webGLVersion?: number };
     const wantSsao = gfx.ssao && (eng.webGLVersion ?? 0) >= 2;
     let ssaoCreated = false;
@@ -38,10 +39,11 @@ export class PostFx {
         const ssao = new SSAO2RenderingPipeline('zf-ssao', this.scene, { ssaoRatio: 0.5, blurRatio: 0.5 }, [this.camera], true);
         const geometry = this.scene.geometryBufferRenderer;
         if (geometry) geometry.renderTransparentMeshes = false;
-        ssao.radius = 1.2;
-        ssao.totalStrength = 0.9;
-        ssao.base = 0.15;
-        ssao.samples = 12;
+        // junctions of props and small steps: the large-scale occlusion is baked (render/surface)
+        ssao.radius = 0.9;
+        ssao.totalStrength = 1.35;
+        ssao.base = 0.05;
+        ssao.samples = 16;
         ssao.maxZ = 120;
         ssao.expensiveBlur = false;
         this.ssao = ssao;
@@ -54,14 +56,17 @@ export class PostFx {
       this.ssao.dispose(true);
       this.ssao = null;
     }
-    if (gfx.antialias) {
-      // keep FXAA last in the chain: recreate it when SSAO was just attached
-      if (this.fxaa && ssaoCreated) {
-        this.fxaa.dispose(this.camera);
-        this.fxaa = null;
-      }
-      if (!this.fxaa) this.fxaa = new FxaaPostProcess('zf-fxaa', 1.0, this.camera, Texture.BILINEAR_SAMPLINGMODE);
-    } else if (this.fxaa) {
+    // fixed order (SSAO, grading, FXAA): a pass inserted before others means recreating those after it
+    const reorder = ssaoCreated || gfx.cinematic !== (this.grade !== null);
+    if (reorder) {
+      this.grade?.dispose();
+      this.grade = null;
+      this.fxaa?.dispose(this.camera);
+      this.fxaa = null;
+    }
+    if (gfx.cinematic && !this.grade) this.grade = new GradePass(this.camera);
+    if (gfx.antialias && !this.fxaa) this.fxaa = new FxaaPostProcess('zf-fxaa', 1.0, this.camera, Texture.BILINEAR_SAMPLINGMODE);
+    else if (!gfx.antialias && this.fxaa) {
       this.fxaa.dispose(this.camera);
       this.fxaa = null;
     }
@@ -72,6 +77,8 @@ export class PostFx {
     this.disposed = true;
     if (this.fxaa) this.fxaa.dispose(this.camera);
     this.fxaa = null;
+    this.grade?.dispose();
+    this.grade = null;
     if (this.ssao) {
       this.scene.postProcessRenderPipelineManager?.detachCamerasFromRenderPipeline('zf-ssao', [this.camera]);
       this.ssao.dispose(true);

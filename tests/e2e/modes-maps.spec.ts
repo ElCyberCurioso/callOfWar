@@ -63,20 +63,24 @@ test.describe('los modos arrancan y muestran su HUD de objetivo', () => {
     await expect(stat('Impactos / disparos')).toHaveText('0 / 0');
     await expect(stat('Último impacto')).toHaveText('—');
 
-    // con ratón real: se baja un poco la mira y se barre la línea de dianas disparando hasta registrar un impacto
+    // con ratón real: se baja un poco la mira y se barre la línea de dianas tiro a tiro hasta registrar un impacto
+    // (sin soltar, el retroceso sube la mira y todas las balas pasan por encima)
     const hits = async (): Promise<number> => Number((await stat('Impactos / disparos').textContent())?.split('/')[0]);
     let x = 640;
-    const y = 385;
+    const y = 372;
     await page.mouse.move(x, 360);
     await page.mouse.move(x, y, { steps: 3 });
-    await page.mouse.down();
     for (let i = 0; i < 80 && (await hits()) === 0; i++) {
-      // vaivén creciente a izquierda y derecha del frente
-      x += (i % 2 === 0 ? -1 : 1) * 12 * (i + 1);
-      await page.mouse.move(x, y, { steps: 4 });
-      if ((await ammo(page))?.mag === 0) { await page.mouse.up(); await page.keyboard.press('KeyR'); await expect.poll(async () => (await ammo(page))?.mag ?? 0, { timeout: 10_000 }).toBeGreaterThan(0); await page.mouse.down(); }
+      // ida y vuelta por la línea, en pasos cortos: con pocos fps un paso largo se saltaría las dianas
+      const k = (i + 13) % 52;
+      x = 640 + (k < 26 ? k - 13 : 39 - k) * 14;
+      await page.mouse.move(x, y, { steps: 2 });
+      await page.mouse.down();
+      await page.waitForTimeout(60);
+      await page.mouse.up();
+      await page.waitForTimeout(150);
+      if ((await ammo(page))?.mag === 0) { await page.keyboard.press('KeyR'); await expect.poll(async () => (await ammo(page))?.mag ?? 0, { timeout: 10_000 }).toBeGreaterThan(0); }
     }
-    await page.mouse.up();
     await expect.poll(hits, { message: 'al menos un impacto en una diana' }).toBeGreaterThan(0);
     await expect(stat('Último impacto')).toHaveText(/^\d+ · .+ · \d+ m$/);
     await expect(stat('Precisión')).toHaveText(/\d+ %/);

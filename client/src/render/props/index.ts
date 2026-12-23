@@ -19,7 +19,7 @@ import { hexColor } from '../../engine/assets';
 import type { GraphicsSettings } from '../../engine/graphicsSettings';
 import { drawSignText, makeCanvas } from '../../engine/proceduralTextures';
 import { GeoBatch, tr } from '../geo';
-import { PropCtx, SHADOW_CASTING_MATS, getEmissiveMaterial, getPropMaterial, type PropGenerator, type PropMat, type SignRequest, type WaterRequest } from './common';
+import { PropCtx, SHADOW_CASTING_MATS, getEmissiveMaterial, getPropMaterial, type PropGenerator, type PropMat, type SignRequest, type SurfaceAttach, type WaterRequest } from './common';
 import * as ind from './industrial';
 import * as st from './structures';
 import * as inn from './interior';
@@ -85,6 +85,7 @@ export function buildProps(
   scope: string,
   parent: Node | null,
   seed = 7,
+  attach?: SurfaceAttach,
 ): BuiltProps {
   const ctx = new PropCtx(scene, assets, gfx, scope, seed);
   const unknown = new Set<string>();
@@ -100,15 +101,15 @@ export function buildProps(
       console.warn(`[props] generator '${kind}' failed`, e);
     }
   }
-  return finalizeProps(ctx, parent, [...unknown]);
+  return finalizeProps(ctx, parent, [...unknown], attach);
 }
 
 /** Turns an accumulated PropCtx into meshes (also used by entity/demo builders). */
-export function finalizeProps(ctx: PropCtx, parent: Node | null, unknownKinds: string[] = []): BuiltProps {
+export function finalizeProps(ctx: PropCtx, parent: Node | null, unknownKinds: string[] = [], attach?: SurfaceAttach): BuiltProps {
   const out: BuiltProps = { meshes: [], glowMeshes: [], casterBatches: [], alphaTestMeshes: [], water: ctx.water, unknownKinds };
   const { scene, assets, gfx, scope } = ctx;
   for (const [key, g] of ctx.batches) {
-    const mat = getPropMaterial(assets, scope, key as PropMat, gfx);
+    const mat = getPropMaterial(assets, scope, key as PropMat, gfx, attach);
     const mesh = g.build(`props:${key}`, scene, mat, parent, { colors: true });
     if (!mesh) continue;
     mesh.receiveShadows = key !== 'glass';

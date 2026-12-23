@@ -30,7 +30,7 @@ function graphicsTab(redraw?: () => void): HTMLElement {
     row(t('gfx.fov'), slider(g.fov, 60, 110, 1, (v) => set({ fov: v }), (v) => `${v}°`)),
     row(t('gfx.viewmodelFov'), slider(g.viewmodelFov, 50, 90, 1, (v) => set({ viewmodelFov: v }), (v) => `${v}°`)),
     row(t('gfx.fpsLimit'), select<number>(g.fpsLimit, [[0, t('gfx.unlimited')], ...[30, 60, 90, 120, 144, 165].map((n) => [n, `${n} FPS`] as [number, string])], (v) => set({ fpsLimit: v as FpsLimit }))),
-    toggle(g.antialias, (v) => set({ antialias: v }), t('gfx.antialias')), toggle(g.ssao, (v) => set({ ssao: v }), 'SSAO'), toggle(g.bloom, (v) => set({ bloom: v }), t('gfx.bloom')),
+    toggle(g.antialias, (v) => set({ antialias: v }), t('gfx.antialias')), toggle(g.ssao, (v) => set({ ssao: v }), 'SSAO'), toggle(g.bloom, (v) => set({ bloom: v }), t('gfx.bloom')), toggle(g.cinematic, (v) => set({ cinematic: v }), t('gfx.cinematic')),
     toggle(g.dynamicResolution, (v) => set({ dynamicResolution: v }), t('gfx.dynamicRes')), toggle(g.weather, (v) => set({ weather: v }), t('gfx.weather')), toggle(g.decals, (v) => set({ decals: v }), t('gfx.decals')),
     toggle(g.fullscreen, (v) => set({ fullscreen: v }), t('gfx.fullscreen')));
 }

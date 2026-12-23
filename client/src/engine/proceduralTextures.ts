@@ -695,7 +695,9 @@ export function heightToNormalCanvas(height: Float32Array, size: number, strengt
       const yd = (y + 1) % n;
       const dx = ((height[y * n + xr] ?? 0) - (height[y * n + xl] ?? 0)) * strength;
       const dy = ((height[yd * n + x] ?? 0) - (height[yu * n + x] ?? 0)) * strength;
-      let nx = -dx;
+      // XY = +slope (Babylon's left-handed tangent frame comes out negated); canvases are uploaded
+      // without flipping, so v grows with the rows
+      let nx = dx;
       let ny = dy;
       let nz = 1;
       const l = Math.hypot(nx, ny, nz);

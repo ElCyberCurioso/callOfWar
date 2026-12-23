@@ -5,6 +5,7 @@
 import type { PlayerCosmetics, WeaponLoadout } from '@zf/shared/types/content';
 import type { GraphicsSettings } from '../engine/graphicsSettings';
 import type { AudioBus, AudioService, SceneMode, SceneService, SceneStats } from './services';
+import { probeGl } from '../engine/glProbe';
 
 // ---------------------------------------------------------------- Audio
 interface AudioEngineLike {
@@ -101,14 +102,10 @@ export function restoreMenuScene(): void {
   } else {
     ge.setScene(null);
     ge.setFrameCallback(null);
+    // Sin escena de menú, el lienzo conservaría el último fotograma de la partida sobre el fondo estático.
+    const canvas = document.getElementById('game-canvas');
+    if (canvas) canvas.style.display = 'none';
   }
-}
-
-export function webglAvailable(): boolean {
-  try {
-    const c = document.createElement('canvas');
-    return !!(c.getContext('webgl2') ?? c.getContext('webgl'));
-  } catch { return false; }
 }
 
 export function createSceneAdapter(): SceneService {
@@ -118,7 +115,9 @@ export function createSceneAdapter(): SceneService {
   let canvasRef: HTMLCanvasElement | null = null;
   const initImpl = async (canvas: HTMLCanvasElement, gfx: GraphicsSettings): Promise<boolean> => {
     canvasRef = canvas;
-    if (!webglAvailable()) return false;
+    const gl = probeGl();
+    // Sin GPU, el menú 3D ocupa toda la CPU y la interfaz deja de responder: fondo estático. La partida crea su propio motor.
+    if (!gl.available || gl.software) return false;
     try {
       const eng = await import('../engine/gameEngine');
       const ge = (await eng.createGameEngine(canvas, gfx)) as unknown as GameEngineLike;

@@ -45,6 +45,8 @@ export interface GameEngine {
   /** Fired when the GPU context is lost / restored (UI may show a notice). */
   readonly onContextLost: Observable<void>;
   readonly onContextRestored: Observable<void>;
+  /** A shader could not be prepared: whatever uses it is not drawn. Late observers are told too. */
+  readonly onDrawError: Observable<string>;
   readonly graphics: GraphicsSettings;
   setGraphics(gfx: GraphicsSettings): void;
   /** Creates a scene with ZERO FRONT defaults (tone mapping, no pointer picking, dark clear colour). */
@@ -66,6 +68,7 @@ type DrawCounterEngine = AbstractEngine & { _drawCalls?: { fetchNewFrame(): void
 class GameEngineImpl implements GameEngine {
   readonly onContextLost = new Observable<void>();
   readonly onContextRestored = new Observable<void>();
+  readonly onDrawError = new Observable<string>(undefined, true);
   private gfx: GraphicsSettings;
   private scene: Scene | null = null;
   private camera: Camera | null = null;
@@ -112,6 +115,9 @@ class GameEngineImpl implements GameEngine {
       this.contextLost = false;
       this.applyScaling();
       this.onContextRestored.notifyObservers();
+    });
+    engine.onEffectErrorObservable.add(({ errors }) => {
+      if (!this.contextLost) this.onDrawError.notifyObservers(errors);
     });
     window.addEventListener('resize', this.onResize);
     if (typeof ResizeObserver !== 'undefined') {

@@ -1,7 +1,7 @@
 # client/src/render — world rendering
 
 Maps, props, weather, minimap, combat effects, entity visuals and objective markers.
-All assets are procedural. Babylon.js 9 (`@babylonjs/core`, WebGL2).
+Geometry is procedural; surfaces and cloth use CC0 scans (`client/public/textures`). Exact look values: `docs/VISUALS.md`. Babylon.js 9 (`@babylonjs/core`, WebGL2).
 Player avatars, weapons, the viewmodel, the menu scene and camera effects are documented in
 [README.models.md](./README.models.md).
 
@@ -33,6 +33,8 @@ How it builds a map:
 - **Boxes:** visible boxes are merged into one mesh per `pattern:roughness:metallic` signature. The albedo comes from vertex colours, and the UVs are world-aligned at `material.tile`. Emissive and alpha materials (glass, grates) keep their own meshes. Boxes with `visible: false` are not drawn: clips, bounds, and the `solid:<kind>` collision of solid props.
 - **Props:** all props are merged per material, with one emissive mesh per colour. Signs share one text atlas. Water uses a scrolling normal map.
 - **Lighting:** the sky (`sky.ts`) provides the environment texture. Exp² fog takes its density from the theme and from `drawDistance`. There is a hemispheric light and a sun.
+- **Baked light:** from `low` up, `surface/lightVolume.ts` bakes one bounce of sky, sun and lamps into a 1 m grid plus a 0.4 m occupancy grid. `surface/surfacePlugin.ts` adds it to every static material as ambient light, together with corner dirt, worn edges and weather. The hemispheric light then only lights actors. `exposure.ts` reads the same grid to adapt the camera exposure.
+- **Details:** `details/` adds decals, debris, plants and air in their own asset scope (`<scope>:dress`); a live preset change rebuilds only them.
 - **Mood and legibility:** `mapMood(theme, lightDir)` derives the ambient strength (with a luminance floor), the ground bounce, the environment level and the contrast from the map theme, so shaded surfaces at player height stay readable. The hemispheric light is tilted towards the sun. A second one, `map-actors`, lights everything except the static map, so avatars and entities separate from the background. `liftAlbedo()` in `props/common.ts` keeps very dark colours above black, and `MAP_METAL_MAX` caps metalness (a metal surface with little to reflect renders black).
 - **Shadows:** the `ShadowGenerator` is registered in `sceneRegistry`. The sun's shadow frustum is fixed to the map bounds. Static geometry casts shadows through a single *shadow proxy* mesh (`map:shadowProxy`), so there is one caster draw.
 - **Map lights:** capped by `maxMapLights(gfx)`. They use the clustered container, or up to 3 regular lights as a fallback.

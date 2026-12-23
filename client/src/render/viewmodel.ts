@@ -34,8 +34,10 @@ import { Color3 } from '@babylonjs/core/Maths/math.color';
 import { setSceneGlowCamera } from './sceneRegistry';
 import { GeoBatch, tr, under } from './geo';
 import { Rig, type BoneSpec } from './avatar/rig';
-import { addHand } from './avatar/hands';
-import { accentMat, gearMat, glovesMat, sleeveMat } from './avatar/amat';
+import { useCheapMaterials } from '../engine/graphicsSettings';
+import { buildFpArms } from './avatar/fpArms';
+import { accentMat, gearMat, glovesMat, metalMat, paintVertex, sleeveMat, type AvatarMatKey } from './avatar/amat';
+import type { Material } from '@babylonjs/core/Materials/material';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
@@ -332,52 +334,19 @@ export class ViewModel {
     for (const m of this.armMeshes) m.dispose(false, false);
     this.armMeshes = [];
     const a = this.assets;
-    const sleeve = sleeveMat(a, this.sleeveColor);
-    const glove = glovesMat(a, this.gloveColor);
-    const gear = gearMat(a);
-    const acc = accentMat(a, this.accentColor);
-    const U = new GeoBatch(a.uvScaleOf(sleeve.name));
-    const H = new GeoBatch(a.uvScaleOf(glove.name));
-    const G = new GeoBatch(a.uvScaleOf(gear.name));
-    const A = new GeoBatch(a.uvScaleOf(acc.name));
+    const mats: Partial<Record<AvatarMatKey, Material>> = {
+      uniform: sleeveMat(a, this.sleeveColor),
+      gloves: glovesMat(a, this.gloveColor),
+      gear: gearMat(a),
+      accent: accentMat(a, this.accentColor),
+      metal: metalMat(a),
+    };
+    const gear = mats.gear as Material;
     const rig = this.rig;
-    for (const side of [1, -1] as const) {
-      const s = side > 0 ? 'R' : 'L';
-      const ua = rig.idx(`upperArm${s}`);
-      const fa = rig.idx(`foreArm${s}`);
-      const hd = rig.idx(`hand${s}`);
-      const fU = rig.frame(`upperArm${s}`);
-      const fF = rig.frame(`foreArm${s}`);
-      // upper arm + elbow
-      U.capsule(under(fU, tr(0, -UA * 0.5, 0)), 0.056, UA + 0.06, { bone: ua }, 12);
-      U.sphere(under(fF, tr(0, 0.005, -0.004)), 0.104, 12, { bone: fa });
-      // forearm sleeve: tapered + rolled cuff + seam
-      U.cyl(under(fF, tr(0, -FA * 0.47, 0, 0, 0, 0, 1, 1, 0.9)), 0.098, 0.07, FA * 0.9, 20, { bone: fa });
-      U.cyl(under(fF, tr(0, -FA + 0.05, 0, 0, 0, 0, 1, 1, 0.9)), 0.076, 0.079, 0.045, 20, { bone: fa });
-      U.box(under(fF, tr(side * 0.043, -FA * 0.45, 0, 0, 0, 0)), 0.006, FA * 0.7, 0.012, { bone: fa });
-      // velcro patch (accent) on the right forearm, watch on the left wrist
-      if (side > 0) {
-        A.box(under(fF, tr(0.0, -0.1, 0.051, 0.0, 0, 0)), 0.045, 0.06, 0.006, { bone: fa });
-      } else {
-        G.cyl(under(fF, tr(0, -FA + 0.02, 0, 0, 0, 0, 1, 1, 0.85)), 0.081, 0.081, 0.022, 20, { bone: fa });
-        G.box(under(fF, tr(-0.041, -FA + 0.02, 0, 0, 0, 0)), 0.012, 0.036, 0.036, { bone: fa });
-        A.box(under(fF, tr(-0.0475, -FA + 0.02, 0, 0, 0, 0)), 0.002, 0.026, 0.026, { bone: fa });
-      }
-      // rounded wrist joint: no flat cuff cap facing the eye when the wrist bends
-      H.ellipsoid(under(rig.frame(`hand${s}`), tr(0, 0.004, 0)), 0.05, 0.05, 0.046, 12, { bone: hd });
-      addHand(H, G, null, rig.frame(`hand${s}`), side, { curl: side > 0 ? 1.0 : 0.95, lod: 0, bone: hd, scale: 1.04 });
-    }
+    const look = { uniform: this.sleeveColor, vest: this.sleeveColor, accent: this.accentColor, gloves: this.gloveColor, skin: '#c68f6a', helmet: 'none', mask: 'none' } as const;
+    const parts = buildFpArms(a, rig, UA, FA, look).map((p) => ({ ...p, mat: mats[p.key] ?? gear }));
     const bounds = { min: new Vector3(-1.5, -1.5, -1.5), max: new Vector3(1.5, 1.5, 1.5) };
-    const meshes = rig.buildSkinned(
-      [
-        { key: 'uniform', mat: sleeve, geo: U },
-        { key: 'gloves', mat: glove, geo: H },
-        { key: 'gear', mat: gear, geo: G },
-        { key: 'accent', mat: acc, geo: A },
-      ],
-      'viewmodel:arms',
-      bounds,
-    );
+    const meshes = rig.buildSkinned(parts, 'viewmodel:arms', bounds);
     for (const m of meshes) {
       m.layerMask = VIEWMODEL_LAYER;
       m.alwaysSelectAsActiveMesh = true;
@@ -386,11 +355,19 @@ export class ViewModel {
     this.armMeshes = meshes;
     // grenade (left hand, shown during throws)
     if (!this.grenade) {
+      // the gear material is a white base: paint comes from the vertices
+      const cheap = useCheapMaterials(a.graphics);
+      const shade = (r: number, gr: number, b: number): { color: Color3 } => {
+        const c = paintVertex([r, gr, b], cheap);
+        return { color: new Color3(c[0], c[1], c[2]) };
+      };
+      const olive = shade(0.1, 0.115, 0.062);
+      const steel = shade(0.16, 0.16, 0.155);
       const g = new GeoBatch(a.uvScaleOf(gear.name));
-      g.ellipsoid(tr(0, 0, 0), 0.058, 0.072, 0.058, 12);
-      g.cyl(tr(0, 0.045, 0), 0.026, 0.03, 0.03, 10);
-      g.box(tr(0.016, 0.03, 0, 0, 0, -0.35), 0.01, 0.06, 0.016);
-      g.torus(tr(-0.02, 0.062, 0, Math.PI / 2, 0, 0), 0.022, 0.004, 10);
+      g.ellipsoid(tr(0, 0, 0), 0.058, 0.072, 0.058, 12, olive);
+      g.cyl(tr(0, 0.045, 0), 0.026, 0.03, 0.03, 10, steel);
+      g.box(tr(0.016, 0.03, 0, 0, 0, -0.35), 0.01, 0.06, 0.016, steel);
+      g.torus(tr(-0.02, 0.062, 0, Math.PI / 2, 0, 0), 0.022, 0.004, 10, steel);
       const mesh = g.build('viewmodel:grenade', this.scene, gearMat(a), rig.node('handL'));
       if (mesh) {
         mesh.position.set(0.035, -0.095, 0.0);

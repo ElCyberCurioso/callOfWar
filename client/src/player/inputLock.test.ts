@@ -7,7 +7,7 @@ function setup() {
   const doc = Object.assign(new EventTarget(), { pointerLockElement: null as unknown, exitPointerLock: () => undefined });
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', doc);
-  const canvas = {} as HTMLCanvasElement;
+  const canvas = { requestPointerLock: () => undefined } as unknown as HTMLCanvasElement;
   const keyDown = vi.fn(() => true);
   const mapper = { keyDown, keyUp: () => true, releaseAll: vi.fn(), wheel: () => undefined } as unknown as InputMapper;
   const onPauseRequest = vi.fn();
@@ -41,5 +41,42 @@ describe('captura del puntero', () => {
     s.press('KeyW');
     s.doc.dispatchEvent(new Event('pointerlockchange'));
     expect(s.onPauseRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('capturar y perder el puntero entre dos avisos también abre la pausa, una sola vez', () => {
+    const s = setup();
+    s.input.lock();
+    s.doc.pointerLockElement = s.canvas;
+    s.doc.pointerLockElement = null; // Esc inmediato: el primer aviso llega cuando ya no hay captura
+    s.doc.dispatchEvent(new Event('pointerlockchange'));
+    s.doc.dispatchEvent(new Event('pointerlockchange'));
+    expect(s.onPauseRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('volver a capturar mientras se suelta a propósito no abre la pausa', () => {
+    const s = setup();
+    s.input.lock();
+    s.doc.pointerLockElement = s.canvas;
+    s.doc.dispatchEvent(new Event('pointerlockchange'));
+    s.input.unlock();
+    s.doc.pointerLockElement = null;
+    s.input.lock();
+    s.doc.dispatchEvent(new Event('pointerlockchange'));
+    s.doc.pointerLockElement = s.canvas;
+    s.doc.dispatchEvent(new Event('pointerlockchange'));
+    expect(s.onPauseRequest).not.toHaveBeenCalled();
+    expect(s.input.isLocked).toBe(true);
+  });
+
+  it('soltar a propósito (rueda de mensajes) antes del aviso de captura no cuenta como perderla', () => {
+    const s = setup();
+    s.input.lock();
+    s.doc.pointerLockElement = s.canvas;
+    s.press('KeyB');
+    s.input.unlock();
+    s.doc.pointerLockElement = null;
+    s.doc.dispatchEvent(new Event('pointerlockchange')); // aviso atrasado de la captura
+    s.doc.dispatchEvent(new Event('pointerlockchange')); // aviso de la suelta
+    expect(s.onPauseRequest).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
  * E2E de ZERO FRONT. Cliente de producción compilado en tests/e2e/.dist (puerto 4273) + servidor Node real (8797).
  * Variables:
  *   PW_CHROMIUM_PATH  ejecutable de Chromium alternativo (p. ej. %LOCALAPPDATA%\ms-playwright\chromium-1255\chrome-win64\chrome.exe)
- *   PW_WORKERS        nº de workers (por defecto 3 en local, 2 en CI)
+ *   PW_WORKERS        nº de workers (por defecto 3 en local, 1 en CI)
  *   E2E_SKIP_BUILD=1  reutiliza tests/e2e/.dist
  *   PW_SOFTWARE_GL=1  fuerza WebGL por software (SwiftShader); se activa solo si CI está definido
  */
@@ -21,7 +21,8 @@ const glArgs = software
     : ['--ignore-gpu-blocklist', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 const chromiumArgs = ['--headless=new', ...glArgs, '--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'];
 
-const use = { baseURL: `http://localhost:${CLIENT_PORT}`, viewport: { width: 1280, height: 720 }, trace: 'retain-on-failure' as const, screenshot: 'only-on-failure' as const, video: 'off' as const, actionTimeout: 10_000 };
+// La traza graba imágenes y DOM de cada acción: sin GPU compite con el juego por la CPU, así que en CI solo se graba al reintentar.
+const use = { baseURL: `http://localhost:${CLIENT_PORT}`, viewport: { width: 1280, height: 720 }, trace: ci ? ('on-first-retry' as const) : ('retain-on-failure' as const), screenshot: 'only-on-failure' as const, video: 'off' as const, actionTimeout: 10_000 };
 
 export default defineConfig({
   testDir: 'tests/e2e',
@@ -30,7 +31,8 @@ export default defineConfig({
   timeout: ci ? 120_000 : 90_000,
   expect: { timeout: ci ? 15_000 : 8_000 },
   fullyParallel: false,
-  workers: Number(process.env.PW_WORKERS ?? (ci ? 2 : 3)),
+  // Sin GPU cada partida ocupa varios núcleos: en paralelo dejan sin CPU al servidor, que descarta disparos por llegar amontonados.
+  workers: Number(process.env.PW_WORKERS ?? (ci ? 1 : 3)),
   retries: ci ? 1 : 0,
   reporter: ci ? [['list'], ['html', { open: 'never' }]] : [['list'], ['html', { open: 'never' }]],
   use,
