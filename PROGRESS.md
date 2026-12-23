@@ -25,9 +25,9 @@ El juego está implementado y probado **en local**. No está desplegado ni se ha
 |---|---|
 | `npm ci` y `npm run build` en una copia limpia | ✅, 0 vulnerabilidades en `npm audit` |
 | `npm run typecheck` | ✅ |
-| `npm test` (unitarias e integración) | ✅ 692/692 |
+| `npm test` (unitarias e integración) | ✅ 704/704 |
 | E2E Edge | ✅ 48/48 (antes de los últimos cambios: texturas de soldados, arreglo de los shaders) |
-| E2E Chromium | ✅ 51/51 |
+| E2E Chromium | ✅ 52/52 |
 | E2E Firefox en local | No ejecutado |
 | E2E en CI (GPU por software) | ✅ Chromium (commit b9b1f09); Firefox sin investigar |
 

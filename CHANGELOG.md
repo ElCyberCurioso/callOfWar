@@ -12,6 +12,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
   exterior, y fundido con el disparo lejano; vainas según el suelo, roce del equipo según el ritmo, tela al apuntar, recarga y rebotes rehechos;
   grava como superficie; oclusión gradual, reverberación según el lugar, ambiente que cambia bajo techo. La síntesis va en otro hilo.
 - **`npm test`**: la prueba de red en tiempo real se ejecuta sola, al final; competía por la CPU con las demás y fallaba en GitHub Actions.
+- **Minimapa**: giraba al revés; mirando al este o al oeste, avanzar movía al jugador hacia atrás. Las letras de los objetivos salen siempre derechas.
 - **Equipos sin GPU**: en el primer arranque la calidad se elige según el equipo (`verylow` si WebGL lo dibuja la CPU, `low` con 4 núcleos
   o menos); sin GPU el menú usa un fondo estático y sin desenfoques. Los ajustes ya guardados no cambian.
 - **Pantalla de un color liso al entrar en partida**: los shaders de Babylon se descargaban sueltos con la partida en marcha y, si fallaban, no se

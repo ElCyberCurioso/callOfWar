@@ -7,6 +7,7 @@ import { t } from '../../localization';
 import { hudPalette, type CrosshairSettings, type Settings } from '../../settings/model';
 import { renderCrosshair } from './crosshair';
 import { streakIcon } from '../icons';
+import { minimapMatrix } from './minimapView';
 
 export type HudMode = 'full' | 'reduced' | 'limited';
 export type Side = 'ally' | 'enemy' | 'neutral';
@@ -208,15 +209,12 @@ export class Hud {
     const sc = 1.1; // zoom relativo
     const me = this.w2m(m.self.x, m.self.z);
     g.save();
-    g.translate(S / 2, S / 2);
-    if (m.rotating) g.rotate(yaw);
-    g.scale(sc, sc);
-    g.translate(-me.u, -me.v);
+    g.setTransform(...minimapMatrix(me.u, me.v, yaw, m.rotating, sc, S));
     g.globalAlpha = 0.85; g.drawImage(this.base, 0, 0); g.globalAlpha = 1;
     const pt = (p: MinimapPoint): { u: number; v: number } => (this.w2m as (x: number, z: number) => { u: number; v: number })(p.x, p.z);
     const dot = (p: MinimapPoint, col: string, r: number): void => { const q = pt(p); g.fillStyle = col; g.beginPath(); g.arc(q.u, q.v, r / sc, 0, Math.PI * 2); g.fill(); };
     const { ally, enemy, objective } = this.pal;
-    for (const o of m.objectives) { const q = pt(o); g.strokeStyle = o.side === 'ally' ? ally : o.side === 'enemy' ? enemy : objective; g.lineWidth = 2 / sc; g.beginPath(); g.arc(q.u, q.v, 7 / sc, 0, Math.PI * 2); g.stroke(); g.fillStyle = g.strokeStyle; g.font = `${9 / sc}px monospace`; g.textAlign = 'center'; g.fillText(o.label, q.u, q.v + 3 / sc); }
+    for (const o of m.objectives) { const q = pt(o); g.strokeStyle = o.side === 'ally' ? ally : o.side === 'enemy' ? enemy : objective; g.lineWidth = 2 / sc; g.beginPath(); g.arc(q.u, q.v, 7 / sc, 0, Math.PI * 2); g.stroke(); g.fillStyle = g.strokeStyle; g.font = `${9 / sc}px monospace`; g.textAlign = 'center'; g.save(); g.translate(q.u, q.v); if (m.rotating) g.rotate(yaw); g.fillText(o.label, 0, 3 / sc); g.restore(); } // la letra, siempre derecha
     for (const a of m.allies) dot(a, ally, 3);
     for (const en of m.enemies) dot(en, enemy, 3.5);
     for (const mk of m.markers) dot(mk, objective, 4);

@@ -32,7 +32,7 @@ Estado persistente: `core/state.ts` (`getSettings`, `getProfile`, `activeClass()
 
 `HudFrame`: `mode?('full'|'reduced'|'limited')`, `health{hp,max,armor,effects[]}`, `ability{label,cooldown 0..1 restante,ready}|null`, `weapon{name,mag,reserve,magMax,reloading,infinite?}`, `lethal/tactical{label,count}|null`, `streaks[3]{id,name,icon,progress,ready}|null`, `score{ally,enemy,limit,timeMs(-1=sin límite),teams}`, `objective?{zones[{id,label,owner:'ally'|'enemy'|'neutral',progress,contested}],text,rounds{ally,enemy}}`, `crosshair{spreadPx,visible}` (poner `visible=false` al apuntar con óptica), `yaw` (rad; brújula/minimapa), `minimap?{self,allies,enemies(solo detectados legítimamente),objectives,markers,rotating,jammed}`, `prompt?{key,text,progress?}`, `spectator?{name}`.
 
-Minimapa: `hud.setMinimapBase(canvas, (x,z) => ({u,v}))` (imagen cenital + conversión mundo->píxel; ver `render/minimap.ts`).
+Minimapa: `hud.setMinimapBase(canvas, (x,z) => ({u,v}))` (imagen cenital + conversión mundo->píxel; ver `render/minimap.ts`). El giro está en `hud/minimapView.ts`: delante queda siempre arriba.
 
 Eventos: `killfeed({killer,victim,weapon,headshot,killerSide,victimSide,self?})`, `hitmarker('normal'|'headshot'|'kill')`, `scorePopup(amount, reason)`, `damageIndicator(angleRad relativo a la vista)`, `grenadeNearby(angle, label)`, `soundIndicator(angle, loudness)` (accesibilidad), `medal(name)`, `banner(text, sub?)`, `notification(text)`, `subtitle(text|null)`, `killConfirm(name)`, `setMode()`.
 

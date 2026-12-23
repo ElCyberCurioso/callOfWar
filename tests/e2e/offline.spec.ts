@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { ammo, lockPointer, startTraining } from './support/helpers';
+import { ammo, ignoreRealMouse, lockPointer, startTraining } from './support/helpers';
 
 const DIST = resolve(process.cwd(), 'tests', 'e2e', '.dist');
 const PORT = 4373;
@@ -55,6 +55,7 @@ test.describe('Service Worker y modo sin conexión', () => {
   test.beforeAll(async ({ browser }) => {
     server = await serve();
     ctx = await browser.newContext({ baseURL: BASE, locale: 'es-ES', viewport: { width: 1280, height: 720 } });
+    await ignoreRealMouse(ctx);
   });
   test.afterAll(async () => { await ctx.close(); if (server) await stop(server); });
 

@@ -29,9 +29,19 @@ export function watchErrors(page: Page, sink: string[], label = ''): void {
   page.on('pageerror', (e) => sink.push(`${tag}pageerror: ${e.message.slice(0, 300)}`));
 }
 
+/**
+ * El juego captura el ratón en crudo (`unadjustedMovement`) y así Chromium entrega también el ratón físico, aunque
+ * la ventana sea invisible: si alguien usa el equipo durante las pruebas, la vista gira sola. Aquí se captura sin esa opción.
+ */
+export const ignoreRealMouse = (ctx: BrowserContext): Promise<unknown> => ctx.addInitScript(() => {
+  const lock = Element.prototype.requestPointerLock;
+  Element.prototype.requestPointerLock = function (this: Element) { return lock.call(this); };
+});
+
 export const test = base.extend<{ errors: string[]; page: Page }>({
   context: async ({ browser, baseURL }, use) => {
     const ctx = await browser.newContext({ baseURL, locale: 'es-ES', viewport: { width: 1280, height: 720 } });
+    await ignoreRealMouse(ctx);
     await use(ctx);
     await ctx.close();
   },
@@ -73,6 +83,7 @@ export class NetGate {
 export async function newPlayer(browser: import('@playwright/test').Browser, errors: string[], label: string, opts: { noSw?: boolean; gate?: boolean } = {}, baseURL = 'http://localhost:4273'): Promise<{ ctx: BrowserContext; page: Page; net: NetGate }> {
   const chromiumLike = browser.browserType().name() === 'chromium';
   const ctx = await browser.newContext({ baseURL, locale: 'es-ES', viewport: { width: 1280, height: 720 }, ...(chromiumLike ? { permissions: ['clipboard-read', 'clipboard-write'] } : {}), ...(opts.noSw ? { serviceWorkers: 'block' as const } : {}) });
+  await ignoreRealMouse(ctx);
   const page = await ctx.newPage();
   watchErrors(page, errors, label);
   const net = new NetGate(ctx);

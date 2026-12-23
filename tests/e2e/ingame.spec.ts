@@ -1,5 +1,5 @@
 /** Funciones dentro de la partida (entrenamiento, entrada real): rueda de mensajes, chat, marcador táctico, ajustes en vivo, F3. */
-import { test, expect, startTraining, lockPointer, lockedId } from './support/helpers';
+import { test, expect, startTraining, lockPointer, lockedId, compass } from './support/helpers';
 import type { Page } from '@playwright/test';
 
 const minimapHash = (page: Page): Promise<string> => page.evaluate(() => {
@@ -10,6 +10,34 @@ const minimapHash = (page: Page): Promise<string> => page.evaluate(() => {
   return String(h);
 });
 const nextFrames = (page: Page, n: number): Promise<void> => page.evaluate((c) => new Promise<void>((res) => { let i = 0; const f = (): void => { if (++i >= c) res(); else requestAnimationFrame(f); }; requestAnimationFrame(f); }), n);
+
+/** Espera a que el minimapa deje de cambiar (jugador quieto y entrada ya procesada). */
+const minimapStill = (page: Page): Promise<void> => expect.poll(async () => { const a = await minimapHash(page); await nextFrames(page, 15); return a === await minimapHash(page); }, { timeout: 15_000, message: 'minimapa quieto' }).toBe(true);
+
+/** Guarda la imagen actual del minimapa en la página (en grises, sin la flecha central). */
+const grabMinimap = (page: Page, slot: string): Promise<void> => page.evaluate((k) => {
+  const cv = document.querySelector<HTMLCanvasElement>('#game-layer .minimap-wrap canvas')!;
+  const d = cv.getContext('2d')!.getImageData(0, 0, cv.width, cv.height).data;
+  const g = new Float32Array(cv.width * cv.height);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4]! + d[i * 4 + 1]! + d[i * 4 + 2]!) / 3;
+  (window as unknown as Record<string, unknown>)[k] = { g, w: cv.width };
+}, slot);
+
+/** Desplazamiento en píxeles (derecha, abajo) que mejor lleva el minimapa `a` al `b`. */
+const minimapShift = (page: Page, a: string, b: string): Promise<{ dx: number; dy: number }> => page.evaluate(([ka, kb]) => {
+  const W = window as unknown as Record<string, { g: Float32Array; w: number }>;
+  const A = W[ka!]!, B = W[kb!]!, n = A.w, R = 44;
+  let best = Infinity, dx = 0, dy = 0;
+  for (let oy = -R; oy <= R; oy++) for (let ox = -R; ox <= R; ox++) {
+    let e = 0;
+    for (let y = R; y < n - R; y += 2) for (let x = R; x < n - R; x += 2) {
+      if (Math.abs(x - n / 2) < 9 && Math.abs(y - n / 2) < 9) continue;
+      e += Math.abs(B.g[y * n + x]! - A.g[(y - oy) * n + x - ox]!);
+    }
+    if (e < best) { best = e; dx = ox; dy = oy; }
+  }
+  return { dx, dy };
+}, [a, b]);
 
 test.describe('funciones en partida', () => {
   test.beforeEach(async ({ page }) => {
@@ -48,11 +76,53 @@ test.describe('funciones en partida', () => {
     // mirar hacia abajo para que el rayo golpee el suelo cerca
     await page.mouse.move(640, 360);
     await page.mouse.move(640, 620, { steps: 10 });
-    await expect.poll(async () => { const a = await minimapHash(page); await nextFrames(page, 15); return a === await minimapHash(page); }, { timeout: 15_000, message: 'minimapa estable antes de marcar' }).toBe(true);
+    await minimapStill(page);
     const before = await minimapHash(page);
     await page.mouse.down({ button: 'middle' });
     await page.mouse.up({ button: 'middle' });
     await expect.poll(() => minimapHash(page), { timeout: 8000, message: 'el minimapa cambia al marcar' }).not.toBe(before);
+    expect(errors).toEqual([]);
+  });
+
+  test('el minimapa se mueve hacia donde anda el jugador, también mirando al este o al oeste', async ({ page, errors }) => {
+    const heading = async (): Promise<number> => Number(/(\d+)°/.exec(await compass(page))?.[1] ?? NaN);
+    /** Grados que faltan hasta el este o el oeste, el más cercano (positivo = girar a la derecha). */
+    const toEastWest = async (): Promise<number> => { const d = await heading(); return (d < 180 ? 90 : 270) - d; };
+    let x = 640;
+    await page.mouse.move(x, 360);
+    await nextFrames(page, 5);
+    // Por el lado más corto: el ratón no puede salirse de la ventana.
+    const start = await toEastWest();
+    for (let i = 0; i < 80 && Math.abs(await toEastWest()) > 12; i++) {
+      x += Math.sign(await toEastWest()) * 15;
+      if (x < 5 || x > 1275) break;
+      await page.mouse.move(x, 360);
+      await nextFrames(page, 3);
+    }
+    await minimapStill(page);
+    expect(Math.abs(await toEastWest()), `mirando al este o al oeste (faltaban ${start}°, ratón en ${x})`).toBeLessThanOrEqual(12);
+
+    /** Anda un momento con una tecla y devuelve cuánto se ha movido el mapa. */
+    const walk = async (key: string): Promise<{ dx: number; dy: number }> => {
+      await grabMinimap(page, 'mmA');
+      await page.keyboard.down(key);
+      await page.waitForTimeout(450);
+      await page.keyboard.up(key);
+      await nextFrames(page, 3);
+      await minimapStill(page);
+      await grabMinimap(page, 'mmB');
+      return minimapShift(page, 'mmA', 'mmB');
+    };
+    // Al avanzar, el mapa baja; al retroceder, sube; a la derecha, se va a la izquierda. Puede haber una pared cerca:
+    // un paso corto no cuenta, pero en cada eje tiene que haber movimiento, y siempre en el sentido bueno.
+    const fwd = await walk('KeyW'), back = await walk('KeyS'), right = await walk('KeyD'), left = await walk('KeyA');
+    const seen = JSON.stringify({ rumbo: await heading(), fwd, back, right, left });
+    expect(fwd.dy, seen).toBeGreaterThanOrEqual(0);
+    expect(back.dy, seen).toBeLessThanOrEqual(0);
+    expect(fwd.dy - back.dy, seen).toBeGreaterThan(8);
+    expect(right.dx, seen).toBeLessThanOrEqual(0);
+    expect(left.dx, seen).toBeGreaterThanOrEqual(0);
+    expect(left.dx - right.dx, seen).toBeGreaterThan(8);
     expect(errors).toEqual([]);
   });
 
