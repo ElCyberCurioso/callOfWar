@@ -1,10 +1,13 @@
 # audio — ZERO FRONT
 
-Audio 100 % procedural (Web Audio, sin samples):
+Audio procedural (Web Audio). Si hay grabación de un sonido, la usa; si falta o no carga, suena la síntesis. Hoy hay grabaciones CC0 de los disparos, de los rebotes de
+granada, del impacto en metal y del golpe cuerpo a cuerpo (origen en [AUDIO_CC0](../../../docs/AUDIO_CC0.md)).
 
 - `synth/*` — DSP puro (Float32Array, semilla determinista, testeable en Node). `synth/render.ts` lo ofrece como encargos.
 - `synthClient.ts` / `synthWorker.ts` — generan los sonidos por adelantado en otro hilo (~4 s de CPU en total que no paran el juego).
   Si algo hace falta antes de estar listo, se genera en el momento.
+- `samples.ts` — qué grabación corresponde a cada sonido, volumen y tono de los disparos grabados. `sampleBank.ts` las descarga de
+  `public/audio` y `samples.generated.ts` dice cuáles hay (lo escribe `tools/audio/prepare.py`; ver [AUDIO_ELEVENLABS](../../../docs/AUDIO_ELEVENLABS.md)).
 - `spatial.ts` / `acoustics.ts` — matemática pura: atenuación, filtros, oclusión y sondeo del entorno.
 - `audioEngine.ts` — `AudioEngine` (nodos, buses, capas, reverberación, voces, eventos).
 
@@ -69,7 +72,7 @@ Los buffers están normalizados por pico; las ganancias de `registry.ts` igualan
 | `setAmbient(themeOrMapIdOrWeather\|null, fadeSec?)` | `'foundry' 'skyline' 'whiteout' 'terminal' 'mirage' 'blackcurrent'`, id de mapa que lo contenga, o clima (`snow`->whiteout, `rain`->blackcurrent, `dust`->mirage, `embers`->foundry). `range` usa el de mirage. Encima suenan sucesos sueltos al azar (`AMBIENT_EVENTS`); Black Current, además, truenos. |
 | `playMusic('menu' \| 'none', fadeSec?)` | Crossfade. El final de partida es `play2D('music_stinger_end')`. |
 | `onSoundEvent(cb) => unsubscribe` | `{ key, pos, category, loudness 0..1 }` por cada sonido 3D audible (indicadores visuales/subtítulos). |
-| `preloadCommon(onProgress?)` / `preloadKeys(keys)` | Pre-generación en otro hilo. |
+| `preloadCommon(onProgress?)` / `preloadKeys(keys)` | Carga las grabaciones y genera en otro hilo lo que no las tenga. |
 | `getStats()` | voces, buffers, estado. |
 
 Categorías (`SoundCategory`): `gunshot | footstep | explosion | impact | voice | ability | misc` — definen

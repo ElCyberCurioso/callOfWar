@@ -18,6 +18,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 - **Sonido realista** ([client/src/audio](client/src/audio/README.md)): disparos por capas con variación en cada tiro, cola distinta en interior y
   exterior, y fundido con el disparo lejano; vainas según el suelo, roce del equipo según el ritmo, tela al apuntar, recarga y rebotes rehechos;
   grava como superficie; oclusión gradual, reverberación según el lugar, ambiente que cambia bajo techo. La síntesis va en otro hilo.
+- **Grabaciones reales** ([docs/AUDIO_CC0.md](docs/AUDIO_CC0.md)): los disparos usan tomas CC0 de armas de verdad sobre el golpe grave y la cola de la síntesis;
+  también los rebotes de granada, el impacto en metal y el golpe cuerpo a cuerpo. Si no cargan, suena la síntesis.
 - **Tirones al empezar una partida**: el mapa se construye por trozos, no se generan texturas que ya no se usan, y los soldados y los shaders de lo que
   se ve se preparan antes de quitar «Cargando» ([PERFORMANCE.md](PERFORMANCE.md) §1.5c).
 - **`npm test`**: la prueba de red en tiempo real se ejecuta sola, al final; competía por la CPU con las demás y fallaba en GitHub Actions.

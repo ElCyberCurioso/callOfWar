@@ -52,6 +52,8 @@ async function during(page: Page, act: () => Promise<void>, settleMs = 400): Pro
 
 test('el campo de tiro nunca queda en silencio y cada disparo suena por capas y distinto', async ({ page, errors }) => {
   await tapAudio(page);
+  const recordings = new Set<string>();
+  page.on('response', (r) => { const m = /\/audio\/(\w+)_\d+\.ogg$/.exec(r.url()); if (m?.[1] && r.ok()) recordings.add(m[1]); });
   await openMenu(page, 'Oidos');
   await page.goto('./#/range');
   await page.getByRole('button', { name: 'Entrar al campo de tiro' }).click();
@@ -63,7 +65,8 @@ test('el campo de tiro nunca queda en silencio y cada disparo suena por capas y 
   const quiet = await levels(page, 12);
   expect(Math.min(...quiet)).toBeGreaterThan(1e-4);
 
-  // Un disparo suelto: golpe, chasquido, mecanismo y cola a la vez, por encima del fondo.
+  // Un disparo suelto: la grabación y, a la vez, golpe grave, mecanismo y cola, por encima del fondo.
+  await expect.poll(() => recordings.has('rifle_shot')).toBe(true);
   const fire = async (): Promise<void> => { await page.mouse.down(); await page.waitForTimeout(40); await page.mouse.up(); };
   const shots: Started[][] = [];
   for (let i = 0; i < 4; i++) shots.push(await during(page, fire));
@@ -71,7 +74,8 @@ test('el campo de tiro nunca queda en silencio y cada disparo suena por capas y 
   const groups = shots.map((s) => s.map((a) => s.filter((x) => x.at >= a.at && x.at - a.at < 5)).reduce((best, g) => (g.length > best.length ? g : best), [] as Started[]));
   for (const layers of groups) {
     expect(layers.length).toBeGreaterThanOrEqual(4);
-    for (const l of layers) { expect(l.rate).toBeGreaterThan(0.92); expect(l.rate).toBeLessThan(1.08); }
+    // La grabación va además al tono propio del arma, algo más agudo que el de la toma.
+    for (const l of layers) { expect(l.rate).toBeGreaterThan(0.92); expect(l.rate).toBeLessThan(1.15); }
   }
   expect(new Set(groups.map((g) => g.map((l) => l.rate.toFixed(4)).join())).size).toBe(4);
   const [loud] = await Promise.all([levels(page, 4), fire()]);

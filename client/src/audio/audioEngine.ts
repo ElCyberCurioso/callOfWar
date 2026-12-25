@@ -1,6 +1,6 @@
 /**
  * Motor de audio (Web Audio). Toda la síntesis vive en ./synth (pura); aquí sólo hay nodos, buses,
- * espacialización, límite de voces y eventos de accesibilidad.
+ * espacialización, límite de voces y eventos de accesibilidad. Cada sonido usa su grabación si la hay (`SampleBank`) y, si no, la síntesis.
  */
 import type { WeaponSoundSpec } from '@zf/shared/types/content';
 import type { Vec3 } from '@zf/shared/types/math';
@@ -12,6 +12,8 @@ import { jobId, renderJob, type Rendered, type ShotPart, type SynthJob } from '.
 import { SynthClient } from './synthClient';
 import type { Gait } from './synth/gear';
 import type { Acoustics } from './acoustics';
+import { SampleBank } from './sampleBank';
+import { SHOT_CUT_SEC, SHOT_PUNCH_UNDER, type ShotTake, sampleGain, sampleOfKey, samplePitch, shotSample, shotSampleGain, splitShot } from './samples';
 import { AMBIENT_EVENTS, type AmbientId, type SoundCategory, type SoundKey, casingKey, resolveAmbient, slideFamilyOf, stepKey } from './soundKeys';
 import {
   SPATIAL_PROFILES,
@@ -146,6 +148,9 @@ export class AudioEngine {
   private readonly buffers = new Map<string, AudioBuffer>();
   private readonly weapons = new Map<string, WeaponEntry>();
   private readonly synth = new SynthClient();
+  private readonly bank = new SampleBank();
+  /** Disparos grabados, partidos en golpe y cola. */
+  private readonly splits = new WeakMap<AudioBuffer, { body: AudioBuffer; tail: AudioBuffer | null }>();
   /** Encargos en marcha, para no pedir dos veces lo mismo. */
   private readonly pending = new Map<string, Promise<void>>();
   private readonly pool = new VoicePool<{ stop: () => void }>(32);
@@ -431,15 +436,44 @@ export class AudioEngine {
     return p;
   }
 
-  /** Genera (si hace falta) y devuelve una variante de una clave. */
-  getBuffer(key: string, variant = 0): AudioBuffer | null {
-    return this.renderNow({ kind: 'key', key, variant, seed: this.seed });
+  /** Una toma grabada, distinta de la última. Si aún no está cargada se pide para la próxima vez y devuelve null. */
+  private take(name: string): AudioBuffer | null {
+    const takes = this.bank.get(name);
+    if (takes.length === 0) {
+      void this.bank.load(name);
+      return null;
+    }
+    return takes[this.pickVariant(`rec:${name}`, takes.length)] ?? null;
+  }
+
+  /** La grabación si está lista; si no, la síntesis. `gain` iguala el volumen de las dos. */
+  private bufferFor(def: SynthDef): { buf: AudioBuffer; gain: number } | null {
+    const name = sampleOfKey(def.key);
+    const take = this.take(name);
+    if (take) return { buf: take, gain: sampleGain(name) };
+    const buf = this.renderNow({ kind: 'key', key: def.key, variant: def.variants > 1 ? this.pickVariant(def.key, def.variants) : 0, seed: this.seed });
+    return buf && { buf, gain: 1 };
+  }
+
+  private splitTake(buf: AudioBuffer): { body: AudioBuffer; tail: AudioBuffer | null } {
+    let s = this.splits.get(buf);
+    if (!s) {
+      const { body, tail } = splitShot(buf.getChannelData(0), buf.sampleRate);
+      const wrap = (ch: Float32Array): AudioBuffer => {
+        const b = new AudioBuffer({ length: ch.length, sampleRate: buf.sampleRate, numberOfChannels: 1 });
+        b.getChannelData(0).set(ch);
+        return b;
+      };
+      s = { body: wrap(body), tail: tail && wrap(tail) };
+      this.splits.set(buf, s);
+    }
+    return s;
   }
 
   /** Una reproducción concreta: variante distinta de la última, y tono y volumen al azar dentro del margen del sonido. */
   private part(def: SynthDef, pitch = 1, volume = 1): Part | null {
-    const buf = this.getBuffer(def.key, def.variants > 1 ? this.pickVariant(def.key, def.variants) : 0);
-    return buf && { buf, gain: volume * (1 + spread() * def.vary * 2), rate: pitch * (1 + spread() * def.vary) };
+    const src = this.bufferFor(def);
+    return src && { buf: src.buf, gain: src.gain * volume * (1 + spread() * def.vary * 2), rate: pitch * (1 + spread() * def.vary) };
   }
 
   /** Genera por adelantado los sonidos comunes, en otro hilo. Puede llamarse antes de init()/unlock(). */
@@ -447,13 +481,14 @@ export class AudioEngine {
     await this.preloadKeys([...this.registry.values()].filter((d) => d.tier === 'common').map((d) => d.key), onProgress);
   }
 
-  /** Genera por adelantado claves concretas, con todas sus variantes. */
+  /** Prepara claves concretas: carga sus grabaciones o, si no las hay, genera todas las variantes. */
   async preloadKeys(keys: readonly SoundKey[], onProgress?: (done: number, total: number) => void): Promise<void> {
     const jobs: Promise<void>[] = [];
     let done = 0;
     for (const key of keys) {
       const n = this.registry.get(key)?.variants ?? 0;
-      for (let variant = 0; variant < n; variant++) jobs.push(this.renderAhead({ kind: 'key', key, variant, seed: this.seed }));
+      const loaded = this.bank.load(sampleOfKey(key));
+      for (let variant = 0; variant < n; variant++) jobs.push(loaded.then((ok) => (ok ? undefined : this.renderAhead({ kind: 'key', key, variant, seed: this.seed }))));
     }
     await Promise.all(jobs.map((j) => j.then(() => onProgress?.(++done, jobs.length))));
   }
@@ -494,13 +529,20 @@ export class AudioEngine {
     return job;
   }
 
-  /** Genera por adelantado los disparos de un arma (llamar al fijar el equipamiento). */
+  /** Prepara los disparos de un arma (llamar al fijar el equipamiento): grabaciones y, de lo que no tenga, la síntesis. */
   async prepareWeapon(weaponId: string, spec: WeaponSoundSpec, opts: { suppressed?: boolean; distant?: boolean; bolt?: boolean } = {}): Promise<void> {
+    const bolt = !!opts.bolt;
+    const load = (take: ShotTake): Promise<boolean> => this.bank.load(shotSample(spec.kind, take, bolt));
+    const [out, inside, cycle, suppressed, distant] = await Promise.all([
+      !opts.suppressed && load('out'), !opts.suppressed && load('in'), !opts.suppressed && load('cycle'), opts.suppressed && load('suppressed'), opts.distant && load('distant'),
+    ]);
+    const covered: Record<ShotPart, boolean | undefined> = { punch: false, crack: out, tail_out: false, tail_in: out && inside, mech: cycle, s: suppressed, d: distant };
     const parts: ShotPart[] = opts.suppressed ? ['s'] : [...SHOT_LAYERS];
     if (opts.distant) parts.push('d');
     const jobs: Promise<void>[] = [];
     for (const what of parts) {
-      for (let v = 0; v < shotVariants(what); v++) jobs.push(this.renderAhead(this.shotJob(weaponId, spec, what, v, what === 'mech' && !!opts.bolt)));
+      if (covered[what]) continue;
+      for (let v = 0; v < shotVariants(what); v++) jobs.push(this.renderAhead(this.shotJob(weaponId, spec, what, v, what === 'mech' && bolt)));
     }
     await Promise.all(jobs);
   }
@@ -530,17 +572,46 @@ export class AudioEngine {
       const buf = this.renderNow(this.shotJob(weaponId, spec, what, v, bolt));
       if (buf) parts.push({ buf, gain: gain * (1 + spread() * 0.1), rate: pitch * (1 + spread() * 0.015), tail: isTail(what) });
     };
-    if (suppressed) push('s', 0.8);
-    else {
+    // Las tomas de un disparo ya traen su golpe, su chasquido y su cola: se tocan al tono del arma y sin desviar las partes entre sí.
+    const rate = pitch * samplePitch(spec);
+    const recorded = (take: ShotTake, gain: number, bolt = false): boolean => {
+      const buf = this.take(shotSample(spec.kind, take, bolt));
+      if (!buf) return false;
+      const g = gain * shotSampleGain(spec.kind, take, bolt) * (1 + spread() * 0.1);
+      if (g < 0.01) return true;
+      if (take === 'out' || take === 'in') {
+        const { body, tail } = this.splitTake(buf);
+        parts.push({ buf: body, gain: g, rate });
+        if (tail) parts.push({ buf: tail, gain: g, rate, delay: SHOT_CUT_SEC / rate, tail: true });
+      } else parts.push({ buf, gain: g, rate: take === 'cycle' ? pitch : rate });
+      return true;
+    };
+    if (suppressed) {
+      if (!recorded('suppressed', 1)) push('s', 0.8);
+    } else {
       const near = nearBlend(dist);
       const n = Math.sin((near * Math.PI) / 2);
-      push('punch', layerGain(spec, 'punch') * n);
-      push('crack', layerGain(spec, 'crack') * n);
-      if (dist < DETAIL_METERS) push('mech', layerGain(spec, 'mech') * (1 - dist / DETAIL_METERS), opts.bolt);
       const indoor = Math.max(0, Math.min(1, opts.indoor ?? this.env?.indoor ?? 0));
-      push('tail_in', layerGain(spec, 'tail_in') * n * Math.sin((indoor * Math.PI) / 2));
-      push('tail_out', layerGain(spec, 'tail_out') * n * Math.cos((indoor * Math.PI) / 2));
-      push('d', Math.cos((near * Math.PI) / 2));
+      const inside = n * Math.sin((indoor * Math.PI) / 2);
+      const outside = n * Math.cos((indoor * Math.PI) / 2);
+      if (this.bank.get(shotSample(spec.kind, 'out')).length > 0) {
+        // Sin toma de interior, el golpe es siempre el de la calle y solo cambia la cola.
+        const indoors = recorded('in', inside);
+        recorded('out', indoors ? outside : n);
+        if (!indoors) push('tail_in', layerGain(spec, 'tail_in') * inside);
+        push('punch', layerGain(spec, 'punch') * SHOT_PUNCH_UNDER * (indoors ? outside : n));
+        push('tail_out', layerGain(spec, 'tail_out') * outside);
+      } else {
+        void this.bank.load(shotSample(spec.kind, 'out'));
+        push('punch', layerGain(spec, 'punch') * n);
+        push('crack', layerGain(spec, 'crack') * n);
+        push('tail_in', layerGain(spec, 'tail_in') * inside);
+        push('tail_out', layerGain(spec, 'tail_out') * outside);
+      }
+      const detail = n * (1 - dist / DETAIL_METERS);
+      if (detail > 0 && !recorded('cycle', detail, opts.bolt)) push('mech', layerGain(spec, 'mech') * detail, opts.bolt);
+      const far = Math.cos((near * Math.PI) / 2);
+      if (!recorded('distant', far)) push('d', far);
     }
 
     // En automático las colas se amontonarían: solo se oye entera la del último disparo.
@@ -913,8 +984,8 @@ export class AudioEngine {
       };
     }
     if (!key || !dest) return null;
-    const buf = this.getBuffer(key);
     const def = this.registry.get(key as SoundKey);
+    const buf = def && this.bufferFor(def)?.buf;
     if (!buf || !def) return null;
     const src = ctx.createBufferSource();
     src.buffer = buf;

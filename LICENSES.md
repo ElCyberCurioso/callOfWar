@@ -1,8 +1,8 @@
 # LICENSES — Recursos y licencias
 
 ZERO FRONT no incluye recursos de terceros protegidos. El contenido audiovisual se genera
-proceduralmente a partir de código original de este repositorio, salvo las texturas escaneadas de
-la siguiente tabla, que son de dominio público (CC0).
+proceduralmente a partir de código original de este repositorio, salvo las texturas escaneadas y las
+grabaciones de sonido de las siguientes tablas, que son de dominio público (CC0).
 
 ## Texturas escaneadas (CC0)
 
@@ -30,6 +30,31 @@ exposición, se calcula la altura a partir del normal y se guardan en WebP en `c
 | jersey | https://polyhaven.com/a/cotton_jersey |
 | leather | https://polyhaven.com/a/fabric_leather_02 |
 
+## Grabaciones de sonido (CC0)
+
+Licencia CC0 1.0 (uso comercial y redistribución permitidos, atribución no requerida). Descargadas el 2026-12-25, cortadas con
+`tools/audio/cut_cc0.py` y convertidas a Opus con `tools/audio/prepare.py` en `client/public/audio/`.
+
+- **[The Free Firearm Sound Library](https://archive.org/details/the-free-firearm-sound-effects-library-by-still-north-media)**, de Ben
+  Jaszczak, Brian Nelson, Kevin Heras y Matthew Nanney (Still North Media).
+- **Impact Sounds**, de [Kenney](https://kenney.nl), desde su [copia en GitHub](https://github.com/Boyquotes/kenney-impact-sounds-for-godot).
+
+| Ficheros | Recurso original |
+|---|---|
+| rifle_shot | Free Firearm: AR-15 (`D_32P.wav`) |
+| smg_shot | Free Firearm: Carl Gustav M45 (`G_31P.wav`) |
+| sniper_shot | Free Firearm: Mosin Nagant (`M_21P.wav`) |
+| shotgun_shot | Free Firearm: Benelli Nova (`O_21P.wav`) |
+| lmg_shot | Free Firearm: AK-47 (`C_28P.wav`) |
+| pistol_shot | Free Firearm: Walther PPQ (`X_39P.wav`) |
+| magnum_shot | Free Firearm: Smith & Wesson 642 (`V_27P.wav`) |
+| grenade_bounce_hard | Kenney: `impact_metal_medium` |
+| grenade_bounce_metal | Kenney: `impact_plate_light` |
+| grenade_bounce_wood | Kenney: `impact_wood_light` |
+| grenade_bounce_soft | Kenney: `impact_punch_medium` |
+| impact_metal | Kenney: `impact_metal_light` |
+| melee_hit | Kenney: `impact_punch_heavy` |
+
 ## Recursos propios (generados por código)
 
 | Recurso | Procedencia | Autor | Licencia | Atribución |
@@ -37,7 +62,7 @@ exposición, se calcula la altura a partir del normal y se guardan en WebP en `c
 | Modelos 3D de armas, operadores, props y mapas | Geometría procedural (`client/src/render`, `shared/src/maps`) | Proyecto ZERO FRONT | Igual que el código del proyecto | No requerida |
 | Soldado, fusil AX-14, brazos, animaciones y módulos del mapa (`client/public/models`) | Modelados con código en Blender (`tools/blender`), sin recursos de terceros | Proyecto ZERO FRONT | Igual que el código del proyecto | No requerida |
 | Resto de texturas (camuflajes, desgaste, calcomanías, cielo, efectos…) | Generadas por código (`client/src/engine`, `client/src/render`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
-| Efectos de sonido, ambiente y música | Síntesis con Web Audio API (`client/src/audio`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
+| Resto de efectos de sonido, ambiente y música | Síntesis con Web Audio API (`client/src/audio`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
 | Emblemas, iconos y tarjetas | Dibujados por código (SVG/Canvas) | Proyecto ZERO FRONT | Igual que el código | No requerida |
 | Tipografía | Fuentes del sistema (`system-ui`, `Segoe UI`, `Roboto`, monospace) | Sistema operativo del usuario | N/A (no se distribuyen) | No requerida |
 
