@@ -39,7 +39,8 @@ import { occlusionBetween, probeAcoustics } from '../audio/acoustics';
 import { getAudioEngine, getGameEngine, adoptGameEngine, restoreMenuScene, whenSceneReady } from '../core/adapters';
 import type { ConnectionState } from '../core/services';
 import { getProfile, getSettings, stateEvents, updatePrefs } from '../core/state';
-import { AssetManager, CLOTH_SCANS } from '../engine/assets';
+import { AssetManager, CLOTH_SCANS, type ModelId } from '../engine/assets';
+import { weaponModelIds } from '../render/weapon/baked';
 import { sceneLook } from '../engine/sceneLook';
 import type { GameEngine } from '../engine/gameEngine';
 import { horizontalFovToVerticalRad, type GraphicsSettings } from '../engine/graphicsSettings';
@@ -337,7 +338,12 @@ export class GameScreen {
     cam.rotationQuaternion = null as unknown as FreeCamera['rotationQuaternion'];
     this.camera = cam;
     this.assets = new AssetManager(scene, gfx);
-    await Promise.all([this.assets.loadScans([...mapScans(this.map), ...CLOTH_SCANS]), this.assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props'])]);
+    await Promise.all([
+      this.assets.loadScans([...mapScans(this.map), ...CLOTH_SCANS]),
+      this.assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props', ...this.ownWeaponModels()]),
+      // las de los demás, con mapas pequeños; la que no llegue a tiempo se cambia cuando llegue
+      this.assets.loadModels(this.rosterWeaponModels(), 6000, 'lo'),
+    ]);
     if (this.isDisposed()) return;
     // Por trozos: de una vez son más de 1,5 s sin responder.
     const alive = (): boolean => !this.isDisposed();
@@ -479,6 +485,21 @@ export class GameScreen {
 
   /** Registra una limpieza que se ejecuta al cerrar la pantalla, antes de liberar la escena. */
   addCleanup(fn: () => void): void { this.unsubs.push(fn); }
+
+  private ownWeaponModels(): ModelId[] {
+    if (this.isSpectator) return [];
+    const lo = resolvePredictionLoadout(this.session.loadout, this.session.lastSpawn, this.start.rules, this.start.modeId, this.joinLevel(), 0, null);
+    return lo.weaponLoadouts.flatMap((w) => weaponModelIds(w.weaponId, w.attachments.map((id) => ({ id }))));
+  }
+
+  private rosterWeaponModels(): ModelId[] {
+    const out = new Set<ModelId>();
+    for (const r of this.session.roster.values()) {
+      if (r.id === this.you) continue;
+      for (const w of [r.primary, r.secondary]) for (const id of weaponModelIds(w.weaponId, w.attachments.map((a) => ({ id: a })))) out.add(id);
+    }
+    return [...out];
+  }
 
   private joinLevel(): number {
     const lv = this.session.roster.get(this.you)?.level;

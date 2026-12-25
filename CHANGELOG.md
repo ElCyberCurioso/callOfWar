@@ -5,6 +5,11 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 ## [0.1.0] — Sin publicar (en desarrollo, 2026-12-22)
 
 ### Añadido
+- **Las 18 armas modeladas en Blender** ([docs/BLENDER.md](docs/BLENDER.md)): las 17 que faltaban, cada una con su silueta, acabados, grabados y piezas
+  móviles. Se descargan solo las de la partida. Cierre, palanca, corredera y gatillo se mueven según el arma; las recargas con clip valen para todas las
+  armas largas de cargador; las pistolas vacías quedan abiertas; las armas pesadas tardan más en seguir la mirada. El soldado tiene mangas y hombros menos
+  abultados, y al correr recoge el arma contra el pecho.
+- **Errores de WebGL en la consola al empezar una partida**: un shader descartado mientras se compilaba se borraba a medias. Ahora se borra al terminar.
 - **Modelos y animaciones de Blender** ([docs/BLENDER.md](docs/BLENDER.md)): soldado con esqueleto, IK y ciclos de movimiento; fusil AX-14 por
   piezas; brazos en primera persona; respiración, disparo y recargas (el cargador cae por su peso, el cierre queda atrás y se suelta de un
   manotazo) con el sonido en el instante de cada gesto; muros, barreras, cajas, sacos y escombros. Las colisiones no cambian.

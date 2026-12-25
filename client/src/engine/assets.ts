@@ -141,7 +141,12 @@ export function assetUrl(path: string): string {
 }
 
 /** Models exported by tools/blender into client/public/models. */
-export type ModelId = 'soldier' | 'rifle' | 'arms' | 'fpanim' | 'props';
+export type ModelId =
+  | 'soldier' | 'rifle' | 'arms' | 'fpanim' | 'props'
+  | 'halcyon_g3' | 'corvus_c5' | 'kestrel_v' | 'vx9' | 'nox_s7' | 'wraith_5' | 'atlas_r' | 'longinus_sa50' | 'vectoris' | 'sentinel_sd8'
+  | 'striker_m3' | 'phantom_12' | 'bastion_lm5' | 'anvil_hg' | 'sparrow_p9' | 'raven_k2' | 'hades_44';
+/** `hi` = maps for a weapon seen up close; `lo` = a quarter of the memory, for the ones other players carry. */
+export type ModelMaps = 'hi' | 'lo';
 /** Models with clips only: no maps to load. */
 const BARE: ReadonlySet<ModelId> = new Set(['fpanim']);
 /** Parsed geometry, shared between scenes (menu, match, replay). */
@@ -151,6 +156,7 @@ export class AssetManager {
   private readonly textures = new Map<string, Entry<BaseTexture>>();
   private readonly materials = new Map<string, Entry<Material>>();
   private readonly uvScales = new Map<string, number>();
+  private readonly loadingModels = new Map<string, Promise<void>>();
   private gfx: GraphicsSettings;
   private disposed = false;
   /** Texture resolution for surface patterns (256 on low presets, 512 otherwise). */
@@ -228,28 +234,39 @@ export class AssetManager {
   // ------------------------------------------------------------------ baked models
 
   /** Model exported from Blender (geometry, clips) once `loadModels` has finished; its textures are `modelTexture`. */
-  model(id: ModelId): GlbDoc | null {
-    return BARE.has(id) || this.textures.has(`mdl:${id}:color`) ? (MODEL_DOCS.get(id) ?? null) : null;
+  model(id: ModelId, maps: ModelMaps = 'hi'): GlbDoc | null {
+    return BARE.has(id) || this.textures.has(`mdl:${maps}:${id}:color`) ? (MODEL_DOCS.get(id) ?? null) : null;
   }
 
-  modelTexture(id: ModelId, map: 'color' | 'normal' | 'orm'): BaseTexture | null {
-    return this.textures.get(`mdl:${id}:${map}`)?.value ?? null;
+  modelTexture(id: ModelId, map: 'color' | 'normal' | 'orm', maps: ModelMaps = 'hi'): BaseTexture | null {
+    return this.textures.get(`mdl:${maps}:${id}:${map}`)?.value ?? null;
+  }
+
+  /** False on the presets that never load baked models. */
+  get usesModels(): boolean {
+    return !useCheapMaterials(this.gfx);
   }
 
   /**
    * Loads models made in Blender with their baked maps. Never rejects: whoever builds a soldier or a weapon falls
    * back to the procedural geometry. Nothing is loaded on `verylow`.
    */
-  async loadModels(ids: Iterable<ModelId>, timeoutMs = 20000): Promise<void> {
-    if (useCheapMaterials(this.gfx)) return;
+  async loadModels(ids: Iterable<ModelId>, timeoutMs = 20000, maps: ModelMaps = 'hi'): Promise<void> {
+    if (!this.usesModels) return;
     const aniso = this.gfx.preset === 'ultra' || this.gfx.preset === 'high' ? 8 : 4;
     const jobs: Promise<void>[] = [];
     for (const id of new Set(ids)) {
-      if (this.model(id)) continue;
+      if (this.model(id, maps)) continue;
+      const key = `${maps}:${id}`;
+      const busy = this.loadingModels.get(key);
+      if (busy) {
+        jobs.push(busy);
+        continue;
+      }
       const tex = (k: string): Promise<Texture> =>
         new Promise((resolve, reject) => {
           // glTF puts v = 0 at the top of the image
-          const t: Texture = new Texture(assetUrl(`models/${id}_${k}.webp`), this.scene, {
+          const t: Texture = new Texture(assetUrl(`models/${maps === 'lo' ? 'lo/' : ''}${id}_${k}.webp`), this.scene, {
             invertY: false,
             samplingMode: Texture.TRILINEAR_SAMPLINGMODE,
             onLoad: () => resolve(t),
@@ -270,18 +287,20 @@ export class AssetManager {
         jobs.push(doc);
         continue;
       }
-      jobs.push(
-        Promise.all([doc, tex('color'), tex('normal'), tex('orm')]).then(([, color, normal, orm]) => {
+      const job = Promise.all([doc, tex('color'), tex('normal'), tex('orm')])
+        .then(([, color, normal, orm]) => {
           if (this.disposed) {
             for (const t of [color, normal, orm]) t.dispose();
             return;
           }
           color.hasAlpha = false;
-          this.putTexture(`mdl:${id}:normal`, normal, 'global');
-          this.putTexture(`mdl:${id}:orm`, orm, 'global');
-          this.putTexture(`mdl:${id}:color`, color, 'global');
-        }),
-      );
+          this.putTexture(`mdl:${key}:normal`, normal, 'global');
+          this.putTexture(`mdl:${key}:orm`, orm, 'global');
+          this.putTexture(`mdl:${key}:color`, color, 'global');
+        })
+        .finally(() => this.loadingModels.delete(key));
+      this.loadingModels.set(key, job);
+      jobs.push(job);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = new Promise<PromiseSettledResult<void>[]>((r) => {

@@ -7,3 +7,4 @@ run() { "$B" --background --factory-startup --python-exit-code 1 -P "tools/blend
 run rifle.py
 run hard_bake.py blend=rifle size=2048 context=fijo,canon,empunadura,culata,cargador,cerrojo,palanca,gatillo,apagallamas
 run hard_export.py blend=rifle pintura=body
+run lo_maps.py blend=rifle

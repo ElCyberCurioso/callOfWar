@@ -2,6 +2,8 @@
 
 El color se guarda como VARIACIÓN alrededor de 0,8: el juego lo multiplica por el tinte de cada operador.
 """
+import json
+
 import bpy
 
 
@@ -204,6 +206,12 @@ def hard(name, color, rough, metal, kind='metal', wear=0.0, bare=(0.36, 0.35, 0.
     val = n.math('ADD', 0.86, n.math('MULTIPLY', big, 0.28))
     val = n.math('MULTIPLY', val, n.math('ADD', 0.90, n.math('MULTIPLY', fine, 0.20)))
     base = n('ShaderNodeVectorMath', {0: tuple(color), 'Scale': val}, operation='SCALE').outputs[0]
+    if kind == 'wood':       # veta a lo largo del arma, con poros oscuros
+        up = bpy.context.scene.get('veta', 'y') == 'z'
+        g = n.noise(n('ShaderNodeMapping', {'Vector': co, 'Scale': (150, 150, 9) if up else (150, 9, 150)}).outputs[0], 1.0, 4, 0.62)
+        p = n.noise(n('ShaderNodeMapping', {'Vector': co, 'Scale': (1400, 1400, 60) if up else (1400, 60, 1400)}).outputs[0], 1.0, 2, 0.5)
+        base = n.mix(n.ramp(g, 0.35, 0.68), base, (color[0] * 0.38, color[1] * 0.34, color[2] * 0.30, 1))
+        base = n.mix(n.math('MULTIPLY', n.ramp(p, 0.60, 0.72), 0.6), base, (0.020, 0.010, 0.006, 1))
     r = n.math('ADD', rough, n.math('MULTIPLY', n.math('SUBTRACT', mid, 0.5), 0.22))
     r = n.math('ADD', r, n.math('MULTIPLY', n.math('SUBTRACT', big, 0.5), 0.16))
     height, strength, dist = fine, 0.10, 0.0002
@@ -238,8 +246,11 @@ def hard(name, color, rough, metal, kind='metal', wear=0.0, bare=(0.36, 0.35, 0.
 
 
 def gun():
-    """Acabados del arma: acero pavonado con aristas gastadas, aluminio anodizado, polímero mate, goma y latón."""
-    return dict(
+    """Acabados del arma: acero pavonado con aristas gastadas, aluminio anodizado, polímero mate, goma y latón.
+
+    La escena puede traer los suyos en `acabados`: {nombre: (color lineal, rugosidad, metal, tipo)}."""
+    own = {k: hard('propio_' + k, tuple(c), r, m, t, 1.0 if m > 0.5 else 0.75) for k, (c, r, m, t) in json.loads(bpy.context.scene.get('acabados', '{}')).items()}
+    return dict(dict(
         body=hard('anodizado', (0.098, 0.100, 0.103), 0.42, 0.92, 'alu', 1.0),
         dark=hard('anodizado_negro', (0.072, 0.071, 0.071), 0.46, 0.9, 'alu', 0.8),
         steel=hard('pavonado', (0.118, 0.125, 0.138), 0.33, 1.0, 'steel', 1.0),
@@ -252,7 +263,10 @@ def gun():
         brass=hard('laton', (0.72, 0.47, 0.18), 0.28, 1.0, 'brass', 0.3, bare=(0.85, 0.62, 0.3), dust=0.0),
         copper=hard('cobre', (0.60, 0.28, 0.15), 0.32, 1.0, 'brass', 0.2, bare=(0.8, 0.45, 0.28), dust=0.0),
         void=hard('hueco', (0.006, 0.006, 0.006), 0.95, 0.0, 'rubber', 0.0, dust=0.0),
-    )
+        wood=hard('nogal', (0.150, 0.066, 0.028), 0.48, 0.0, 'wood', 0.5),
+        redhull=hard('cartucho', (0.300, 0.020, 0.014), 0.45, 0.0, 'polymer', 0.0, dust=0.0),
+        tritium=hard('tritio', (0.250, 0.700, 0.300), 0.40, 0.0, 'rubber', 0.0, dust=0.0),
+    ), **own)
 
 
 def _finish(n, base, r, met, ao, bump):

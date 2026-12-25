@@ -316,6 +316,20 @@ class GameEngineImpl implements GameEngine {
 }
 
 /**
+ * A material that changes while its shader is still compiling in the background discards the program half way, and
+ * Chromium, which is still waiting for it, floods the console with GL_INVALID_VALUE. It is deleted when it is done.
+ */
+export function deleteProgramsOnceLinked(gl: WebGL2RenderingContext | WebGLRenderingContext): void {
+  const ext = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null;
+  if (!ext) return;
+  const remove = gl.deleteProgram.bind(gl);
+  gl.deleteProgram = (program): void => {
+    if (!program || gl.isContextLost() || gl.getProgramParameter(program, ext.COMPLETION_STATUS_KHR) !== false) remove(program);
+    else setTimeout(() => gl.deleteProgram(program), 50);
+  };
+}
+
+/**
  * Creates the engine (WebGL2, WebGL1 as fallback). There is no WebGPU option: tried with Babylon 9.40 (Dec 2026)
  * the game starts and renders on the default preset, but with SSAO (ultra preset) and motion blur enabled the
  * screen stayed black, and resolution changes lose frames with "Destroyed texture" validation errors.
@@ -337,5 +351,6 @@ export async function createGameEngine(canvas: HTMLCanvasElement, gfx: GraphicsS
     false,
   );
   engine.enableOfflineSupport = false;
+  deleteProgramsOnceLinked(engine._gl);
   return new GameEngineImpl(engine, canvas, engine.webGLVersion >= 2 ? 'webgl2' : 'webgl1', gfx);
 }

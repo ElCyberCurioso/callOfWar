@@ -29,6 +29,7 @@ import { avatarMaterials, relationMat, resolveLook, RELATION_COLORS, type Avatar
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
 import { clamp, clamp01, damp, easeInQuad, lerp, smoothstep, window01, sinNoise } from '../animation/easing';
+import { awaitWeaponModel } from './weapon/baked';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
 
 export type { Relation } from './avatar/amat';
@@ -196,6 +197,11 @@ export class PlayerAvatar {
   private support = 0;
   private wasAir = false;
   private slideKick = 0;
+  /** Hand-worked action (bolt, pump) after a shot: 0..1, -1 = at rest. */
+  private cycleT = -1;
+  /** Seconds since the last shot or since the weapon was last aimed. */
+  private calm = 0;
+  private readonly gunEase = new HoldWeight(60, 0.8);
   // legs (Blender clips): travel direction relative to the hips, feet planted while turning on the spot
   private heading = 0;
   private backwards = false;
@@ -305,6 +311,11 @@ export class PlayerAvatar {
     this.weapon = w;
     this.applyHighlight();
     if (this.deathT >= 0) this.dropWeaponToHand();
+    // the model of a weapon first seen now arrives later
+    const args = this.weaponArgs;
+    void awaitWeaponModel(this.assets, def.id, attachments, this.opts.weaponLod)?.then((ok) => {
+      if (ok && !this.disposed && this.weaponArgs === args) this.setWeapon(args.def, args.atts, args.camo);
+    });
   }
 
   setWeaponCamo(camo: CamoDef | null): void {
@@ -364,7 +375,9 @@ export class PlayerAvatar {
   /** Procedural shot recoil. Returns the muzzle world position/direction (shared vectors). */
   fire(): { pos: Vector3; dir: Vector3 } {
     this.kick.impulse(this.weapon?.isHandgun ? 9 : 6);
-    if (this.weapon && (this.weapon.actionKind === 'slide')) this.slideKick = 1;
+    this.calm = 0;
+    if (this.weapon?.actionKind === 'slide') this.slideKick = 1;
+    if (this.weapon?.actionKind === 'bolt' || this.weapon?.actionKind === 'pump') this.cycleT = 0;
     if (this.weapon) this.weapon.getMuzzleWorld(this.muzzlePos, this.muzzleDir);
     else this.getHeadPosition(this.muzzlePos);
     this.onShot?.(this.muzzlePos, this.muzzleDir, this.weapon?.suppressed ?? false);
@@ -498,6 +511,11 @@ export class PlayerAvatar {
     this.land.step(dt, 0);
     this.kick.step(dt, 0);
     this.slideKick = Math.max(0, this.slideKick - dt * 14);
+    this.calm = st.ads ? 0 : this.calm + dt;
+    if (this.cycleT >= 0) {
+      this.cycleT += dt / clamp((60 / Math.max(1, this.weapon?.def.stats.rpm ?? 60)) * 0.85, 0.35, 0.95);
+      if (this.cycleT >= 1 || !st.alive) this.cycleT = -1;
+    }
 
     // reload / gesture timers
     const reloading = st.reloading || this.gesture === 'reload';
@@ -927,6 +945,7 @@ export class PlayerAvatar {
     const spr = this.gunSprint.p * (1 - ads);
     const sprR = this.gunSprint.r * (1 - adsR);
     const rel = this.reloadW;
+    const reloadingNow = st.reloading || this.gesture === 'reload';
     let x: number, y: number, z: number, rx: number, ry: number, rz: number;
     if (handgun) {
       x = lerp(-0.07, -0.12, ads);
@@ -950,6 +969,16 @@ export class PlayerAvatar {
       rx = lerp(0.07, 0, adsR);
       ry = lerp(-0.03, 0, adsR);
       rz = lerp(0.04, 0, adsR);
+      // on the move and with nobody to shoot at, the weapon comes in against the chest and the elbows bend
+      this.gunEase.step(this.calm < 0.3 ? dt * 3.5 : dt, this.calm > 1.4 && st.speed > 1.2 && !reloadingNow ? clamp01((st.speed - 1.2) / 2.6) : 0);
+      const ease = this.gunEase.p * (1 - ads);
+      const easeR = this.gunEase.r * (1 - adsR);
+      x = lerp(x, -0.05, ease);
+      y = lerp(y, -0.075, ease);
+      z = lerp(z, -0.03, ease);
+      rx = lerp(rx, 0.17, easeR);
+      ry = lerp(ry, -0.36, easeR);
+      rz = lerp(rz, 0.2, easeR);
       x = lerp(x, -0.04, low);
       y = lerp(y, -0.07, low);
       z = lerp(z, 0.07, low);
@@ -1006,6 +1035,10 @@ export class PlayerAvatar {
     const magOut = rel > 0.01 ? window01(rt, 0.12, 0.3, 0.58, 0.76) : 0;
     w.setMagOffset(-0.02 * magOut, -0.2 * magOut, 0.03 * magOut, 0.5 * magOut, 0);
     if (w.actionKind === 'slide') w.setActionT(this.slideKick);
+    else if (w.actionKind === 'bolt' || w.actionKind === 'pump') {
+      const c = clamp01((this.cycleT - 0.15) / 0.7);
+      w.setActionT(this.cycleT < 0 ? 0 : smoothstep(0, 0.45, c) * (1 - smoothstep(0.55, 1, c)));
+    }
   }
 
   /** Brings the weapon closer when the right arm would not reach its grip; its direction does not change. */
@@ -1052,7 +1085,7 @@ export class PlayerAvatar {
       const fa = rig.node(`foreArm${sfx}`);
       const hand = rig.node(`hand${sfx}`);
       // target anchor world matrix (blend support hand to the magazine)
-      const a1 = side > 0 ? w.gripR : w.gripL;
+      const a1 = side > 0 ? w.gripR : w.actionKind === 'pump' ? w.actionHand : w.gripL;
       a1.computeWorldMatrix(true);
       const wm1 = this.mD.copyFrom(a1.getWorldMatrix());
       if (side < 0) {
@@ -1073,6 +1106,15 @@ export class PlayerAvatar {
         wm2.decompose(this.sc, this.qB, this.vC);
         Vector3.LerpToRef(this.vB, this.vC, magW, this.vD);
         Quaternion.SlerpToRef(this.qA, this.qB, magW, this.qC);
+        Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vD, this.mC);
+      } else if (side > 0 && w.actionKind === 'bolt' && this.cycleT >= 0) {
+        // the shooting hand works the bolt
+        w.actionHand.computeWorldMatrix(true);
+        wm1.decompose(this.sc, this.qA, this.vB);
+        w.actionHand.getWorldMatrix().decompose(this.sc, this.qB, this.vC);
+        const k = window01(this.cycleT, 0, 0.16, 0.84, 1);
+        Vector3.LerpToRef(this.vB, this.vC, k, this.vD);
+        Quaternion.SlerpToRef(this.qA, this.qB, k, this.qC);
         Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vD, this.mC);
       } else {
         this.mC.copyFrom(wm1);

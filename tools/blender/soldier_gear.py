@@ -141,13 +141,13 @@ for k in (1, -1):
     s = 'R' if k > 0 else 'L'
     right = np.cross(arm_dir(k), (0, 0, 1)) * -k
     aw = lambda a, b, bb: Wrap(a, b, bb, 2.0, origin=J['upperArm' + s], axis=-arm_dir(k), right=(math.cos(ARM_A), math.sin(ARM_A) * k, 0))
-    w1 = aw(0.074, 0.079, 0.079)
+    w1 = aw(0.0665, 0.0720, 0.0720)
     out = w1.L * 0.25 * k
     slab(f'bolsillo_hombro_{k}', w1, out, -0.092, 0.112, 0.116, 0.007, base=-0.007, edge=0.006, bow=0.004, mat='uniform', color=0.96, weight=f'upperArm{s}', relief=both(crumple(90 + k, 0.0018), binding(0.112, 0.116, 0.006, 0.0008), step_up('v', 0.030, 0.0022)))
     slab(f'bandera_{k}', w1, out, -0.112, 0.074, 0.044, 0.0020, base=0.0045, edge=0.0015, mat='accent', color=0.9, weight=f'upperArm{s}', step=(0.002, 0.03))
-    w2 = aw(0.061, 0.064, 0.064)
+    w2 = aw(0.0545, 0.0585, 0.0585)
     slab(f'brazalete_{k}', w2, 0, -0.176, w2.L - 0.001, 0.030, 0.0030, base=0.0, edge=0.002, mat='rel', color=1.0, weight=f'upperArm{s}', step=(0.003, 0.022))
-    ew = Wrap(0.056, 0.057, 0.060, 2.0, origin=J['upperArm' + s] + arm_dir(k) * 0.29, axis=-arm_dir(k), right=(math.cos(ARM_A), math.sin(ARM_A) * k, 0))
+    ew = Wrap(0.0530, 0.0540, 0.0570, 2.0, origin=J['upperArm' + s] + arm_dir(k) * 0.29, axis=-arm_dir(k), right=(math.cos(ARM_A), math.sin(ARM_A) * k, 0))
     slab(f'codera_{k}', ew, ew.L / 2, -0.004, 0.098, 0.130, 0.0070, base=-0.002, edge=0.008, bow=0.003, color=0.88, weight=f'elbow{s}', round_corner=0.035, relief=both(binding(0.098, 0.130, 0.007, 0.0008), lambda u, v: 0.0012 * (np.abs(np.mod(v, 0.018) - 0.009) < 0.006) * (np.abs(u) < 0.032) * (np.abs(v) < 0.045)))
     cw = Wrap(0.0385, 0.0435, 0.0435, 2.0, origin=J['upperArm' + s] + arm_dir(k) * 0.532, axis=-arm_dir(k), right=(math.cos(ARM_A), math.sin(ARM_A) * k, 0))
     slab(f'puno_{k}', cw, 0, 0, cw.L - 0.001, 0.034, 0.0022, base=-0.001, edge=0.002, mat='uniform', color=0.86, weight=f'foreArm{s}', relief=binding(cw.L, 0.034, 0.005, 0.0006), step=(0.0028, 0.018))

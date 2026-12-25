@@ -36,8 +36,8 @@ def torso_rows(o):
 
 def arm_rows(o, cuff):
     # distancia desde el hombro: deltoides, bíceps, codo, antebrazo, muñeca
-    return [(-0.045, 0.030 + o * 0.5, 0.034 + o * 0.5, 0.034 + o * 0.5, 0, 0, 2), (-0.028, 0.044 + o * 0.7, 0.050 + o * 0.7, 0.050 + o * 0.7, 0, 0, 2), (0.0, 0.051 + o, 0.058 + o, 0.058 + o, 0, 0, 2), (0.05, 0.054 + o, 0.060 + o, 0.060 + o, 0, 0, 2),
-            (0.13, 0.047 + o, 0.052 + o, 0.052 + o, 0, 0, 2), (0.22, 0.041 + o, 0.045 + o, 0.045 + o, 0, 0, 2), (0.29, 0.039 + o, 0.041 + o, 0.044 + o, 0, 0, 2),
+    return [(-0.045, 0.030 + o * 0.5, 0.034 + o * 0.5, 0.034 + o * 0.5, 0, 0, 2), (-0.028, 0.044 + o * 0.7, 0.050 + o * 0.7, 0.050 + o * 0.7, 0, 0, 2), (0.0, 0.047 + o, 0.054 + o, 0.054 + o, 0, 0, 2), (0.05, 0.048 + o, 0.055 + o, 0.055 + o, 0, 0, 2),
+            (0.13, 0.043 + o, 0.049 + o, 0.049 + o, 0, 0, 2), (0.22, 0.039 + o, 0.043 + o, 0.043 + o, 0, 0, 2), (0.29, 0.039 + o, 0.041 + o, 0.044 + o, 0, 0, 2),
             (0.35, 0.043 + o, 0.045 + o, 0.043 + o, 0, 0, 2), (0.44, 0.035 + o * 0.9, 0.037 + o * 0.9, 0.036 + o * 0.9, 0, 0, 2), (0.53, 0.026 + cuff, 0.031 + cuff, 0.031 + cuff, 0, 0, 2), (0.56, 0.026 + cuff, 0.031 + cuff, 0.031 + cuff, 0, 0, 2)]
 
 
@@ -68,7 +68,7 @@ body = zf.join([torso, clavicle(0, C, 'clavicula'), *arms(0, 0, C, 'brazo'), *le
 zf.voxel(body, 0.009, 6)
 
 # ---------------------------------------------------------------- patrones: forma holgada que se arrugará
-jacket = zf.join([zf.loft('jt', [r for r in torso_rows(0.013) if r[0] > 0.95], (0, 0, 0), (0, 1, 0), (1, 0, 0), coll=U), clavicle(0.012, U, 'hombros'), *arms(0.015, 0.008, U, 'manga')], 'Chaqueta')
+jacket = zf.join([zf.loft('jt', [r for r in torso_rows(0.013) if r[0] > 0.95], (0, 0, 0), (0, 1, 0), (1, 0, 0), coll=U), clavicle(0.012, U, 'hombros'), *arms(0.0115, 0.008, U, 'manga')], 'Chaqueta')
 zf.voxel(jacket, 0.0165, 5)
 p = zf.coords(jacket)
 hand = np.zeros(len(p), bool)

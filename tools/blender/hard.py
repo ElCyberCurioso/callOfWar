@@ -95,12 +95,27 @@ def arc(cz, cy, r, a0, a1, n):
     return [(cz + r * math.cos(a), cy + r * math.sin(a)) for a in np.linspace(a0, a1, n)]
 
 
-def boolean(o, cutters, op='DIFFERENCE'):
+def _batches(cutters):
+    """Une los cortadores cuyas cajas no se tocan: un solo corte booleano por lote, con el mismo resultado."""
+    sets = []
+    for c in cutters:
+        p = zf.coords(c); lo, hi = p.min(0) - 2e-5, p.max(0) + 2e-5
+        for s in sets:
+            if all((lo > b).any() or (hi < a).any() for _, a, b in s):
+                s.append((c, lo, hi)); break
+        else:
+            sets.append([(c, lo, hi)])
+    return [s[0][0] if len(s) == 1 else zf.join([c for c, *_ in s], 'cortes') for s in sets]
+
+
+def boolean(o, cutters, op='DIFFERENCE', crossed=False):
     cutters = [c for c in (cutters if isinstance(cutters, (list, tuple)) else [cutters]) if c]
     if not cutters:
         return o
+    if op == 'DIFFERENCE' and len(cutters) > 3:
+        cutters = _batches(cutters)
     for c in cutters:
-        m = o.modifiers.new('Corte', 'BOOLEAN'); m.operation = op; m.object = c; m.solver = 'EXACT'
+        m = o.modifiers.new('Corte', 'BOOLEAN'); m.operation = op; m.object = c; m.solver = 'EXACT'; m.use_self = crossed
     zf.apply_mods(o)
     for c in cutters:
         bpy.data.objects.remove(c)
@@ -110,6 +125,32 @@ def boolean(o, cutters, op='DIFFERENCE'):
 
 
 cut = boolean
+
+
+def volume(o):
+    bm = bmesh.new(); bm.from_mesh(o.data); v = bm.calc_volume(signed=True); bm.free()
+    return v
+
+
+def engrave(o, letters):
+    """Resta los grabados de uno en uno. Un corte exacto con caras casi coplanarias puede llevarse la pieza entera: si
+    cambia el volumen, se repite con el texto movido unas micras y, si no, dejando que la pieza se cruce a sí misma."""
+    v0 = volume(o)
+    for t in letters:
+        for k in range(4):
+            keep = o.data.copy(); c = t.copy(); c.data = t.data.copy(); bpy.context.scene.collection.objects.link(c)
+            zf.set_coords(c, zf.coords(c) + np.array((0, 3.7e-5, 2.3e-5)) * k)
+            try:
+                cut(o, [c], crossed=k > 1); ok = 0.9 < volume(o) / v0 < 1.02
+            except RuntimeError:
+                ok = False
+            if ok:
+                break
+            o.data = keep
+        else:
+            raise RuntimeError(f'{o.name}: no se puede grabar')
+        bpy.data.objects.remove(t)
+    return o
 
 
 def union(o, others):

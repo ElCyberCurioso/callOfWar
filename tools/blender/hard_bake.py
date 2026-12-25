@@ -23,7 +23,7 @@ mats = getattr(M, zf.arg('mats', 'gun'))()
 for o in his.values():
     K.finish_normals(o, 0.62)
     # las piezas de varios materiales traen una ranura provisional 'k:<nombre>' por cada uno
-    if o.data.materials and o.data.materials[0].name.startswith('k:'):
+    if o.data.materials and o.data.materials[0] and o.data.materials[0].name.startswith('k:'):
         for i, m in enumerate(list(o.data.materials)):
             o.data.materials[i] = mats[m.name[2:].split('.')[0]]
     else:

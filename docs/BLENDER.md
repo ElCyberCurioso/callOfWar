@@ -9,11 +9,15 @@ En Git Bash, desde la raíz. Si Blender no está en su carpeta habitual: `export
 
 | Qué | Comando | Resultado en `client/public/models/` |
 |---|---|---|
-| Fusil AX-14 | `bash tools/blender/rifle.sh` | `rifle.glb` + 3 WebP |
+| Fusil AX-14, punto rojo y empuñadura delantera | `bash tools/blender/rifle.sh` | `rifle.glb` + 3 WebP |
+| Las otras 17 armas | `bash tools/blender/guns.sh [armas…]` | `<arma>.glb` + 3 WebP por arma |
 | Brazos | `bash tools/blender/arms.sh` | `arms.glb` + 3 WebP |
 | Elementos del mapa | `bash tools/blender/props.sh` | `props.glb` + 3 WebP |
 | Animaciones en primera persona | `blender --background --factory-startup -P tools/blender/fp_anims.py` | `fpanim.glb` |
 | Soldado | `bash tools/blender/soldier.sh` | `soldier.glb` + 3 WebP |
+
+`guns.sh` sin argumentos rehace todas, tres a la vez (`JOBS=n`); cada arma tarda cerca de un minuto. `PASO=piezas` se queda en las mallas.
+En `lo/` van los mapas de 512 px para las armas que llevan los demás jugadores.
 
 Los pasos son siempre los mismos: malla de alta y de juego → UV y horneado → GLB. `glbpack.py` cuantiza la geometría y las curvas.
 `client/src/render/models.test.ts` comprueba los ficheros exportados (`npm test`).
@@ -25,6 +29,22 @@ Los pasos son siempre los mismos: malla de alta y de juego → UV y horneado →
 - `art/fusil_fp.blend`: fusil por piezas y brazos con IK vistos desde la cámara del jugador. Las nueve acciones `FPS_*` van seguidas en la
   línea de tiempo, con marcadores en cada gesto (`magOut`, `magIn`, `slap`, `pull`, `bolt`).
 - `art/elementos_mapa.blend`: módulos con la malla de alta (colección `Alta`, materiales procedurales) y la de juego (`Juego`).
+
+## Las 17 armas (`guns.py`, `gun_parts.py`)
+
+Una función por arma, con las medidas de `client/src/render/weapon/bodies.ts` y piezas comunes en `gun_parts.py`. Los acabados de cada una
+están en `FIN`. Cada pieza pertenece a un grupo, y el grupo decide qué hace el juego con ella:
+
+| Grupo | En el juego |
+|---|---|
+| `fijo`, `empunadura`, `canon`, `culata` | quieto; un accesorio que ocupe su sitio lo sustituye |
+| `apagallamas`, `silenciador`, `miras`, `miras_plegadas`, `bipode`, `base_plus` | depende de los accesorios montados |
+| `cargador`, `cerrojo`, `palanca`, `gatillo`, `miras_corredera` | se mueve en primera persona |
+
+`bodies.ts` dibuja por código solo lo que el modelo no trae. Un corte o un grabado que estropee una pieza detiene la generación: se compara el
+volumen de la malla de alta con el de la de juego.
+
+Cada partida descarga las armas propias y las de los demás jugadores, no las 18. Si una llega tarde, se ve la procedural y se cambia al terminar.
 
 ## Primera persona: qué se anima
 
@@ -51,7 +71,11 @@ cualquier fusil de cargador y se suma al balanceo, al retroceso y al apuntado (`
 | `FPS_Inspect` | 4,4 s | un costado, giro de muñeca, el otro, y tira de la palanca para mirar la recámara |
 | `FPS_Inspect_MagCheck` | 4,4 s | saca el cargador lo justo para ver el cartucho y lo devuelve de un golpe |
 
-En los fusiles de cargador las dos inspecciones se alternan. Las demás armas usan de `FPS_Inspect` solo el movimiento del arma.
+En las armas largas de cargador las dos inspecciones se alternan. Las demás usan de `FPS_Inspect` solo el movimiento del arma.
+
+Las recargas también valen para subfusiles, bullpup y fusiles con palanca lateral: donde el AX-14 suelta el cierre de una palmada, estos tiran de la
+palanca y la sueltan en la misma marca. Escopeta de corredera, ametralladoras, cerrojo, pistolas y revólver tienen su propia secuencia en
+`viewmodel.ts`. Al disparar se mueve el cierre de cada arma; la palanca solo en las que la llevan unida a él. Una pistola vacía se queda abierta.
 
 ### Cómo se consigue el peso (`tools/blender/motion.py`)
 
@@ -76,6 +100,9 @@ bucle) y se detiene con error si algo se sale de tolerancia.
 
 El juego no reproduce los huesos: `avatar/baked.ts` convierte cada acción en canales por fase, incluido el movimiento de `ctrl_arma`, y
 `avatar.ts` resuelve brazos y piernas con IK. Si el brazo izquierdo no llega a la empuñadura, la mano retrocede por el arma, pero no la suelta.
+
+Tras 1,4 s sin disparar ni apuntar, quien corre recoge el arma contra el pecho; al disparar vuelve a la postura de tiro. En el fusil de cerrojo y la
+escopeta de corredera se ve a los demás accionar el arma tras cada tiro.
 
 Límites conocidos: la bota es rígida, así que al despegar la puntera entra hasta 1,8 cm en el suelo; y en el deslizamiento, con la Kestrel V, la
 mano izquierda queda a 2,3 cm del arma.

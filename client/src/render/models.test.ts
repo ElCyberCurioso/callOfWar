@@ -2,6 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { ATTACHMENTS } from '@zf/shared/content/attachments';
+import { WEAPONS } from '@zf/shared/content/weapons';
+import type { WeaponDef } from '@zf/shared/types/content';
 import type { MapDef } from '@zf/shared/types/map';
 import { MAP as blackcurrent } from '@zf/shared/maps/blackcurrent';
 import { MAP as foundry } from '@zf/shared/maps/foundry';
@@ -13,7 +16,9 @@ import { MAP as whiteout } from '@zf/shared/maps/whiteout';
 import { WEAPON_TUNING } from '@zf/shared/sim/weapon';
 import { parseGlb, type GlbDoc } from '../engine/glb';
 import { FP, fpClips, sampleFp, type FpClip } from './fpClips';
-import { bakedGeometry } from './weapon/baked';
+import { bakedGeometry, bakedParts, weaponModelIds } from './weapon/baked';
+import { buildHandgun, buildLongGun, type AttachSet } from './weapon/bodies';
+import { WeaponGeo } from './weapon/wgeo';
 import { MODULE_SIZE, copies, fillBox, mapModules, moduleOf, type ModuleId } from './props/modules';
 
 const load = (name: string): GlbDoc => {
@@ -24,11 +29,12 @@ const soldier = load('soldier');
 const rifle = load('rifle');
 const arms = load('arms');
 const anim = load('fpanim');
+const GUNS = WEAPONS.map((def) => [def.id, def, load(weaponModelIds(def.id)[0]!)] as const);
 const props = load('props');
 const MAPS: MapDef[] = [foundry, mirage, whiteout, terminal09, blackcurrent, skyline, range];
 
 describe('exported meshes', () => {
-  it.each([['soldier', soldier], ['rifle', rifle], ['arms', arms], ['props', props]] as const)('%s: valid indices, unit normals, triangles facing outwards', (_n, doc) => {
+  it.each([['soldier', soldier], ['rifle', rifle], ['arms', arms], ['props', props], ...GUNS.slice(1).map(([id, , doc]) => [id, doc] as const)] as const)('%s: valid indices, unit normals, triangles facing outwards', (_n, doc) => {
     expect(doc.meshes.size).toBeGreaterThan(1);
     let agree = 0;
     let total = 0;
@@ -62,6 +68,56 @@ describe('exported meshes', () => {
     const count = (m: ReturnType<typeof bakedGeometry>): number => [...m.values()].reduce((n, d) => n + d.indices!.length / 3, 0);
     expect(count(far)).toBeGreaterThan(100);
     expect(count(far)).toBeLessThan(count(full) * 0.5);
+  });
+});
+
+describe('weapons made in Blender', () => {
+  const build = (def: WeaponDef, doc: GlbDoc, att: AttachSet = {}) => {
+    const model = { id: 'rifle', doc, maps: 'hi' } as const;
+    const parts = bakedParts(model, { ...model, doc: rifle });
+    const wg = new WeaponGeo(0, () => 1);
+    const layout = /pistol|revolver/.test(def.model.body) ? buildHandgun(wg, def, att, parts) : buildLongGun(wg, def, att, parts);
+    return { layout, parts, wg };
+  };
+  const extent = (doc: GlbDoc, groups: string[], axis: 0 | 1 | 2): [number, number] => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const g of groups) for (const p of doc.meshes.get(g)?.prims ?? []) for (let i = axis; i < p.positions.length; i += 3) { lo = Math.min(lo, p.positions[i]!); hi = Math.max(hi, p.positions[i]!); }
+    return [lo, hi];
+  };
+
+  it.each(GUNS)('%s: every group is used and nothing procedural is left on the bare weapon', (id, def, doc) => {
+    const { parts, wg } = build(def, doc);
+    const conditional = ['base_plus', 'miras_plegadas', 'punto_rojo', 'asidero'];
+    for (const g of doc.meshes.keys()) if (!g.endsWith('@1') && !conditional.includes(g)) expect(parts.used.has(g), g).toBe(true);
+    for (const g of ['fijo', 'cargador', 'palanca']) if (doc.meshes.has(g)) expect(doc.meshes.has(`${g}@1`), `${g}@1`).toBe(true);
+    const left = [...wg.batches.values()].filter((b) => !b.geo.isEmpty()).map((b) => `${b.group}:${b.layer}`);
+    // the revolver keeps its speed loader, which only comes out in the reload, and the crown of the barrel
+    expect(id === 'hades_44' ? left.filter((k) => !k.startsWith('mag:') && k !== 'static:metal') : left).toEqual([]);
+  });
+
+  it.each(GUNS)('%s: muzzle, magazine and sights are where the game expects them', (_id, def, doc) => {
+    const { layout, parts } = build(def, doc);
+    const all = [...parts.used];
+    expect(extent(doc, all, 2)[1]).toBeGreaterThan(layout.muzzle.z - 0.012);
+    expect(extent(doc, all, 2)[1]).toBeLessThan(layout.muzzle.z + 0.012);
+    const sights = extent(doc, all.filter((g) => g.startsWith('miras') || (def.model.body === 'revolver' && g === 'fijo')), 1);
+    expect(sights[1]).toBeGreaterThan(layout.sightAxisY - 0.003);
+    expect(sights[1]).toBeLessThan(layout.sightAxisY + 0.014);
+    if (!doc.meshes.has('cargador')) return;
+    const y = extent(doc, ['cargador'], 1);
+    expect(y[0]).toBeLessThan(layout.magPivot.y);
+    expect(y[1]).toBeGreaterThan(layout.magPivot.y - 0.005);
+  });
+
+  it('attachments replace the part they sit on', () => {
+    const [, def, doc] = GUNS.find(([id]) => id === 'halcyon_g3')!;
+    const att = (id: string) => ATTACHMENTS.find((a) => a.id === id)!;
+    const used = (a: AttachSet): Set<string> => build(def, doc, a).parts.used;
+    expect(used({ optic: att('optic_red_dot') }).has('punto_rojo')).toBe(true);
+    expect(used({ optic: att('optic_red_dot') }).has('miras')).toBe(false);
+    expect(used({ magazine: att('mag_extended') }).has('cargador')).toBe(false);
+    expect(used({ muzzle: ATTACHMENTS.find((a) => a.slot === 'muzzle')! }).has('apagallamas')).toBe(false);
   });
 });
 

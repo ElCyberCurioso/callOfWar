@@ -39,6 +39,7 @@ import { GeoBatch, tr } from './geo';
 import { createSky } from './sky';
 import { setSceneShadowGenerator } from './sceneRegistry';
 import { PlayerAvatar, type AvatarState } from './avatar';
+import { awaitWeaponModel } from './weapon/baked';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
 import { clamp, damp, sinNoise } from '../animation/easing';
 
@@ -498,6 +499,9 @@ export class MenuScene {
     w.setEnabled(this.mode === 'weapon');
     this.display = w;
     if (this.highlightSlot) this.highlightAttachmentSlot(this.highlightSlot);
+    void awaitWeaponModel(this.assets, this.weaponArgs.def.id, this.weaponArgs.atts, 0)?.then((ok) => {
+      if (ok && !this.disposed && this.display === w) this.rebuildDisplay();
+    });
   }
 
   /** Operator cosmetics. `operator` defaults to OPERATOR_BY_ID[cosmetics.operator]. */

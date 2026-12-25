@@ -39,6 +39,7 @@ import { useCheapMaterials } from '../engine/graphicsSettings';
 import { buildFpArms } from './avatar/fpArms';
 import { accentMat, gearMat, glovesMat, grenadeMat, metalMat, paintVertex, bakedArmsMat, onDemand, sleeveMat, type AvatarMatKey } from './avatar/amat';
 import type { Material } from '@babylonjs/core/Materials/material';
+import { awaitWeaponModel } from './weapon/baked';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
 import { FP, fpClips, sampleFp, type FpClip, type FpClips, type FpCue } from './fpClips';
 import { StepClock } from './stepClock';
@@ -151,6 +152,8 @@ function addPose(o: Pose, p: Pose, w: number): void {
 }
 
 /** Hip hold: right wrist (gripR anchor) position + weapon rotation, camera space. */
+/** Moment of a pistol's empty reload in which the slide goes home. */
+const SLIDE_RELEASE = 0.83;
 const HIP_LONG = pose(0.17, -0.235, 0.6, 0.0, -0.045, 0.03);
 const HIP_HAND = pose(0.12, -0.2, 0.62, 0.0, -0.035, 0.0);
 /** Left wrist at the magazine pouch, below the view (camera space). */
@@ -228,7 +231,10 @@ export class ViewModel {
   /** Seconds since the last shot, for the firing clip (-1: over). */
   private shotT = -1;
   private reloadPrev = -1;
-  private readonly clips: FpClips | null;
+  /** Null until the file has arrived (and always on the presets without models). */
+  private get clips(): FpClips | null {
+    return fpClips(this.assets.model('fpanim'));
+  }
   private readonly fp = new Float32Array(FP.N);
   /** Channels of the reload / inspection being played, and what was left of an interrupted one. */
   private readonly act = new Float32Array(FP.N);
@@ -279,7 +285,6 @@ export class ViewModel {
     gfx: GraphicsSettings,
   ) {
     this.fovDeg = gfx.viewmodelFov;
-    this.clips = fpClips(assets.model('fpanim'));
     Quaternion.RotationYawPitchRollToRef(POUCH.ry, POUCH.rx, POUCH.rz, this.qA);
     Matrix.ComposeToRef(Vector3.OneReadOnly, this.qA, new Vector3(POUCH.x, POUCH.y, POUCH.z), this.pouch);
     this.reduceMotion = gfx.reduceMotion;
@@ -467,6 +472,12 @@ export class ViewModel {
       for (const m of w.meshes) m.receiveShadows = true;
       w.setEnabled(false);
       this.slots[i] = { spec, key, w, ret: w.meshes.find((m) => (m.metadata as { layer?: string } | null)?.layer === 'ret') ?? null };
+      void awaitWeaponModel(this.assets, spec.def.id, spec.attachments, 0)?.then((ok) => {
+        const now = this.slots[i];
+        if (!ok || this.disposed || now?.w !== w) return;
+        now.key = ''; // same weapon: build it again with its model
+        this.setWeapons(this.slots[0]?.spec ?? null, this.slots[1]?.spec ?? null);
+      });
     }
     this.showSlot(this.shown, true);
   }
@@ -534,7 +545,7 @@ export class ViewModel {
       this.kickRz.impulse((r * 0.16 + 0.05) * k * (1 - ads * 0.5));
     }
     if (w) {
-      if (w.actionKind === 'slide' || w.actionKind === 'side') this.slideKick = 1;
+      if (w.actionKind === 'slide' || w.reciprocating) this.slideKick = 1;
       if (w.actionKind === 'bolt' || w.actionKind === 'pump') this.cycleT = 0;
     }
     return this.computeShot();
@@ -780,10 +791,13 @@ export class ViewModel {
     const inv = dt > 0 ? 1 / dt : 0;
     const yawVel = clamp(s.lookDeltaYaw * inv, -12, 12);
     const pitVel = clamp(s.lookDeltaPitch * inv, -12, 12);
-    const swayK = (1 - 0.75 * ads) * rm;
-    this.swayX.step(dt, -yawVel * 0.0065 * swayK);
-    this.swayY.step(dt, -pitVel * 0.0055 * swayK);
-    this.swayRoll.step(dt, -yawVel * 0.02 * swayK);
+    // a heavy weapon lags further behind the look and takes longer to settle
+    const heft = clamp01((w.def.stats.adsMs - 130) / 270);
+    const swayK = (1 - 0.75 * ads) * rm * (0.8 + 0.55 * heft);
+    const lag = dt * (1.18 - 0.42 * heft);
+    this.swayX.step(lag, -yawVel * 0.0065 * swayK);
+    this.swayY.step(lag, -pitVel * 0.0055 * swayK);
+    this.swayRoll.step(lag, -yawVel * 0.02 * swayK);
     p.x += this.swayX.value;
     p.y += this.swayY.value;
     p.ry += this.swayX.value * 0.8;
@@ -809,7 +823,8 @@ export class ViewModel {
     let relW = 0; // reload pose weight
     let actionT = 0;
     // position of the bolt and the trigger
-    let boltT = s.dry ? 1 : 0;
+    // the last shot leaves the action open, except in the mechanisms without a hold-open catch
+    let boltT = s.dry && w.actionKind === 'charging' ? 1 : 0;
     let trigT = 0;
     const pumpGun = w.actionKind === 'pump';
 
@@ -826,7 +841,7 @@ export class ViewModel {
         const f = sampleFp(c, this.shotT / c.seconds, this.fp);
         this.addGun(p, f, this.kickK * kickA);
         this.addPalm(f, this.kickK);
-        if (w.actionKind === 'charging') boltT = Math.max(boltT, f[FP.parts]!);
+        if (w.actionKind !== 'bolt' && w.actionKind !== 'pump') boltT = Math.max(boltT, f[FP.parts]!);
         trigT = f[FP.parts + 2]!;
       }
     }
@@ -848,9 +863,23 @@ export class ViewModel {
       const t = clamp01((reloading ? s.reloadT : s.inspectT) as number);
       sampleFp(clip, t, act);
       if (this.isMagRifle(w)) {
-        if (reloading) boltT = act[FP.parts]!;
-        else boltT = Math.max(boltT, act[FP.parts]!);
-        actionT = act[FP.parts + 1]!;
+        if (w.actionKind === 'side') {
+          // no bolt release: the hand that would press it pulls the charging handle and lets it fly at the same mark
+          const mark = clip.cues.find((q) => q.cue === 'bolt')?.at ?? 2;
+          const pull = act[FP.hand + 2]!;
+          act[FP.hand + 3] = pull + act[FP.hand + 3]!;
+          act[FP.hand + 2] = 0;
+          // the gesture of the clip is the one of the bolt release
+          for (let i = 0; i < 6; i++) act[FP.palm + i]! *= 1 - pull;
+          actionT = reloading ? smoothstep(mark - 0.045, mark - 0.006, t) * (1 - smoothstep(mark, mark + 0.014, t)) : act[FP.parts + 1]!;
+          act[FP.gun + 5]! += 0.05 * actionT;
+          act[FP.gun + 2]! -= 0.008 * actionT;
+          boltT = Math.max(boltT, actionT);
+        } else {
+          if (reloading) boltT = act[FP.parts]!;
+          else boltT = Math.max(boltT, act[FP.parts]!);
+          actionT = act[FP.parts + 1]!;
+        }
       } else act.fill(0, FP.mag); // other mechanisms only borrow the way the weapon is turned over
       if (reloading) relW = window01(t, 0, 0.14, 0.86, 1) * 0.4;
       // a new clip starts over; marks already behind at the first frame seen are skipped
@@ -910,6 +939,8 @@ export class ViewModel {
       actionT = Math.max(actionT, this.slideKick > 0.5 ? (1 - this.slideKick) * 2 : this.slideKick * 2);
       this.slideKick = Math.max(0, this.slideKick - dt * 16);
     }
+    // an empty pistol stays open until the new magazine is in and the slide is let go
+    if (w.actionKind === 'slide' && (reloading ? s.reloadEmpty && (s.reloadT as number) < SLIDE_RELEASE : s.dry)) actionT = 1;
     // melee (weapon bash)
     if (s.meleeT !== null && s.meleeT !== undefined) {
       const m = clamp01(s.meleeT);
@@ -1087,9 +1118,9 @@ export class ViewModel {
     for (let i = 0; i < 6; i++) this.palm[i]! += f[FP.palm + i]! * k;
   }
 
-  /** Rifles with a detachable magazine, a bolt release and a charging handle: the whole clip applies. */
+  /** Long guns with a detachable magazine and a self-loading bolt: the whole clip applies. */
   private isMagRifle(w: WeaponMesh): boolean {
-    return w.actionKind === 'charging' && !w.isHandgun;
+    return (w.actionKind === 'charging' || w.actionKind === 'side') && !w.isHandgun;
   }
 
   /** Clip of the reload or the inspection. Every other inspection of a rifle checks the magazine. */
@@ -1145,7 +1176,7 @@ export class ViewModel {
       const open = smoothstep(0.06, 0.16, t) * (1 - smoothstep(0.74, 0.8, t));
       actionT = open;
       addPose(o, pose(-0.06, 0.03, -0.02, -0.25, 0.25, 0.6), tilt);
-      addPose(o, pose(0, 0.02, 0, -0.75, 0, 0), window01(t, 0.16, 0.24, 0.3, 0.38));
+      addPose(o, pose(0, -0.05, 0.05, -0.42, 0, 0), window01(t, 0.16, 0.24, 0.3, 0.38));
       magW = window01(t, 0.3, 0.42, 0.66, 0.76);
       const ins = smoothstep(0.42, 0.58, t);
       const away = smoothstep(0.62, 0.72, t);
@@ -1198,7 +1229,8 @@ export class ViewModel {
         actionT = c < 0.5 ? smoothstep(0, 0.45, c) : 1 - smoothstep(0.55, 1, c);
       } else {
         actLW = window01(t, 0.7, 0.76, 0.86, 0.92);
-        actionT = smoothstep(0.77, 0.82, t) * (1 - smoothstep(0.835, 0.85, t));
+        if (handgun) actionT = 1 - smoothstep(SLIDE_RELEASE, SLIDE_RELEASE + 0.016, t);
+        else actionT = smoothstep(0.77, 0.82, t) * (1 - smoothstep(0.835, 0.85, t));
         o.rz += 0.15 * window01(t, 0.7, 0.76, 0.86, 0.92);
       }
     }

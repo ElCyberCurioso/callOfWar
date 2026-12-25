@@ -23,6 +23,7 @@ import { createGameEngine, type GameEngine } from '../../engine/gameEngine';
 import { horizontalFovToVerticalRad, resolveGraphics, type GraphicsSettings } from '../../engine/graphicsSettings';
 import { AssetManager } from '../../engine/assets';
 import { createSky } from '../sky';
+import { weaponModelIds } from '../weapon/baked';
 import { buildWeaponMesh, type WeaponMesh } from '../weaponModel';
 import { GeoBatch, tr } from '../geo';
 import { addShadowCaster, setSceneShadowGenerator } from '../sceneRegistry';
@@ -233,7 +234,7 @@ function weaponsMode(ge: GameEngine): DemoMode {
       rebuildSel();
     }
     if (!params.has('proc'))
-      void assets.loadModels(['rifle']).then(() => {
+      void assets.loadModels(['rifle', ...weaponModelIds(q)], undefined, sel.lod === 1 ? 'lo' : 'hi').then(() => {
         rebuildSel();
         document.title = 'modelos listos';
       });
@@ -570,7 +571,7 @@ function viewmodelMode(ge: GameEngine): DemoMode {
   const applyWeapons = (): void => vm.setWeapons(specOf(pick.p, withAtts), specOf(pick.s, withAtts));
   applyWeapons();
   if (!params.has('proc'))
-    void assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim']).then(() => {
+    void assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', ...weaponModelIds(WEAPONS[pick.p]!.id), ...weaponModelIds(WEAPONS[pick.s]!.id)]).then(() => {
       vm.setSleeves(OPERATORS[0]!.uniform, OPERATORS[0]!.accent);
       vm.setWeapons(null, null); // same weapons: rebuild them with the model
       applyWeapons();

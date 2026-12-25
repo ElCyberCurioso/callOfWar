@@ -1,5 +1,5 @@
 /**
- * Procedural weapon models.
+ * Weapon models: made in Blender when they are loaded (weapon/baked.ts), procedural otherwise.
  *
  *   const wm = buildWeaponMesh(scene, WEAPON_BY_ID.ax14, [ATTACHMENT_BY_ID.optic_holo], CAMO_BY_ID.digital, assets, { viewmodel: true });
  *   wm.root.parent = handNode;
@@ -8,7 +8,7 @@
  * bore height. Static parts are merged per material (body/camo, secondary polymer, metal, rubber,
  * + glass/reticle/emissive when present); the magazine and the action (charging handle, bolt,
  * slide, pump, feed cover, revolver cylinder) are separate meshes under their own nodes so they can
- * be animated. Typical draw calls: 6–8 (LOD 0), 4–5 (LOD 1).
+ * be animated. Typical draw calls: 6–8 (LOD 0), 4–5 (LOD 1); baked: 8–10 in first person, 3–4 otherwise.
  */
 import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { Color3 } from '@babylonjs/core/Maths/math.color';
@@ -23,7 +23,7 @@ import type { AttachmentDef, AttachmentSlot, CamoDef, WeaponDef } from '@zf/shar
 import type { AssetManager } from '../engine/assets';
 import { WeaponGeo } from './weapon/wgeo';
 import { buildHandgun, buildLongGun, type ActionKind, type Anchor, type AttachSet, type WeaponLayout } from './weapon/bodies';
-import { bakedGeometry, bakedMesh, bakedModelOf, bakedWeaponMaterial } from './weapon/baked';
+import { SHARED_PARTS, bakedGeometry, bakedMesh, bakedModelOf, bakedParts, bakedWeaponMaterial, sharedModel, type BakedModel } from './weapon/baked';
 import { bodyMaterial, layerUvScale, weaponMaterials, type ReticleKind, type WeaponLayer, type WeaponMaterialSet } from './weapon/wmat';
 
 export type { ActionKind, WeaponLayout } from './weapon/bodies';
@@ -59,6 +59,8 @@ export interface WeaponMesh {
   /** Moving action part (charging handle / bolt / slide / pump / cover / cylinder). */
   readonly boltOrSlide: TransformNode | null;
   readonly actionKind: ActionKind;
+  /** The charging handle goes back and forth with every shot. */
+  readonly reciprocating: boolean;
   /** Right-hand (trigger hand) wrist anchor. */
   readonly gripR: TransformNode;
   /** Left-hand (support) wrist anchor. */
@@ -106,6 +108,11 @@ export interface WeaponMesh {
   dispose(): void;
 }
 
+/** Actions that can be seen working on the weapon of another player. */
+const THIRD_PERSON_ACTIONS: readonly ActionKind[] = ['slide', 'pump', 'bolt'];
+/** Bodies whose charging handle is part of the bolt carrier and travels with every shot. */
+const RECIPROCATING: readonly string[] = ['carbine', 'shotgun_auto'];
+
 const LAYER_ORDER: WeaponLayer[] = ['body', 'sec', 'metal', 'dark', 'mag', 'glass', 'emit', 'ret'];
 
 function attachSet(atts: readonly AttachmentDef[]): AttachSet {
@@ -122,9 +129,8 @@ function anchorNode(name: string, scene: Scene, parent: TransformNode, a: Anchor
   return n;
 }
 
-/** Pin the trigger turns on, and how far the bolt carrier travels inside the port (weapon space). */
-const TRIGGER_PIN = { x: 0, y: -0.036, z: 0.004 };
-const BOLT_TRAVEL = 0.058;
+/** How far the bolt carrier travels inside the port (m). */
+const BOLT_TRAVEL: Partial<Record<string, number>> = { smg: 0.044, pdw: 0.036, shotgun_pump: 0.07, lmg: 0.055 };
 
 let weaponCounter = 0;
 
@@ -173,11 +179,13 @@ export function buildWeaponMesh(
     const m = matOf(l);
     return m ? layerUvScale(assets, m, l) : 1;
   }, mats.body instanceof StandardMaterial ? baseOf : null);
-  // rifles modelled in Blender: the builder leaves out what the model brings and names its groups
-  const baked = mats.body instanceof StandardMaterial ? null : bakedModelOf(assets, def.id);
-  const groups = baked ? new Set<string>() : null;
+  // weapons modelled in Blender: the builder leaves out what the model brings and names its groups
+  const baked = mats.body instanceof StandardMaterial ? null : bakedModelOf(assets, def.id, lod);
+  const shared = baked && sharedModel(assets, lod);
+  const parts = baked && bakedParts(baked, shared);
+  const groups = parts?.used;
   const body = def.model.body;
-  const layout = body === 'pistol' || body === 'revolver' || body === 'machine_pistol' ? buildHandgun(wg, def, att) : buildLongGun(wg, def, att, groups);
+  const layout = body === 'pistol' || body === 'revolver' || body === 'machine_pistol' ? buildHandgun(wg, def, att, parts) : buildLongGun(wg, def, att, parts);
 
   // ------------------------------------------------------------------ nodes
   const root = new TransformNode(`weapon:${tag}`, scene);
@@ -218,13 +226,13 @@ export function buildWeaponMesh(
 
   let boltNode: TransformNode | null = null;
   let triggerNode: TransformNode | null = null;
-  if (baked && groups) {
-    const { doc, id } = baked;
-    const add = (part: string, names: string[], parent: TransformNode, pivot: { x: number; y: number; z: number }): void => {
-      for (const [kind, data] of bakedGeometry(doc, names, lod, pivot)) {
-        const mesh = bakedMesh(`weapon:${tag}:baked:${part}:${kind}`, scene, data, bakedWeaponMaterial(assets, id, kind, camo));
+  const boltTravel = BOLT_TRAVEL[body] ?? 0.058;
+  if (baked && parts && groups) {
+    const add = (part: string, names: string[], parent: TransformNode, pivot: { x: number; y: number; z: number }, model: BakedModel = baked): void => {
+      for (const [kind, data] of bakedGeometry(model.doc, names, lod, pivot)) {
+        const mesh = bakedMesh(`weapon:${tag}:baked:${part}:${kind}`, scene, data, bakedWeaponMaterial(assets, model, kind, model === baked ? camo : null));
         mesh.parent = parent;
-        mesh.metadata = { layer: `baked:${kind}`, group: part };
+        mesh.metadata = { layer: model === baked ? `baked:${kind}` : 'baked:shared', group: part };
         mesh.isPickable = false;
         if (opts.layerMask !== undefined) mesh.layerMask = opts.layerMask;
         if (opts.viewmodel) mesh.alwaysSelectAsActiveMesh = true;
@@ -237,19 +245,28 @@ export function buildWeaponMesh(
       n.position.set(p.x, p.y, p.z);
       return n;
     };
-    const mag = ['cargador', 'base_plus'].filter((g) => groups.has(g));
-    const still = [...groups].filter((g) => !mag.includes(g));
-    add('mag', mag, magNode, layout.magPivot);
+    const left = new Set(groups);
+    const take = (...names: string[]): string[] => names.filter((g) => left.delete(g));
+    add('mag', take('cargador', 'base_plus'), magNode, layout.magPivot);
+    // accessories of the rifle's file, moved to where this weapon mounts them
+    if (shared) {
+      for (const g of take(...SHARED_PARTS)) {
+        const at = parts.at.get(g) ?? { y: 0, z: 0 };
+        const cover = g === 'punto_rojo' && layout.action.kind === 'cover';
+        const rest = cover ? layout.action.pivot : { x: 0, y: 0, z: 0 };
+        add(g, [g], cover ? actionNode : root, { x: rest.x, y: rest.y - at.y, z: rest.z - at.z }, shared);
+      }
+    }
+    const pivot = layout.action.pivot;
     if (opts.viewmodel) {
-      // first person: bolt, charging handle and trigger move
-      const own = ['cerrojo', 'palanca', 'gatillo'];
-      add('static', still.filter((g) => !own.includes(g)), root, Vector3.ZeroReadOnly);
-      add('action', ['palanca'], actionNode, layout.action.pivot);
+      // first person: bolt, action and trigger move
+      add('action', take('palanca', 'miras_corredera'), actionNode, pivot);
       boltNode = child('bolt', Vector3.ZeroReadOnly);
-      add('bolt', ['cerrojo'], boltNode, Vector3.ZeroReadOnly);
-      triggerNode = child('trigger', TRIGGER_PIN);
-      add('trigger', ['gatillo'], triggerNode, TRIGGER_PIN);
-    } else add('static', still, root, Vector3.ZeroReadOnly);
+      add('bolt', take('cerrojo'), boltNode, Vector3.ZeroReadOnly);
+      triggerNode = child('trigger', layout.trigger);
+      add('trigger', take('gatillo'), triggerNode, layout.trigger);
+    } else if (THIRD_PERSON_ACTIONS.includes(layout.action.kind)) add('action', take('palanca', 'miras_corredera'), actionNode, pivot);
+    add('static', [...left], root, Vector3.ZeroReadOnly);
   }
 
   // ------------------------------------------------------------------ anchors
@@ -319,6 +336,7 @@ export function buildWeaponMesh(
     magazine: magNode,
     boltOrSlide: hasActionGeo ? actionNode : null,
     actionKind: layout.action.kind,
+    reciprocating: RECIPROCATING.includes(body),
     gripR,
     gripL,
     magHand,
@@ -341,7 +359,7 @@ export function buildWeaponMesh(
       for (const mesh of meshes) {
         const layer = (mesh.metadata as { layer?: string } | null)?.layer;
         if (layer === 'body') mesh.material = m;
-        else if (layer === 'baked:body' && baked) mesh.material = bakedWeaponMaterial(assets, baked.id, 'body', c);
+        else if (layer === 'baked:body' && baked) mesh.material = bakedWeaponMaterial(assets, baked, 'body', c);
       }
     },
     setActionT(t: number): void {
@@ -352,9 +370,12 @@ export function buildWeaponMesh(
       switch (layout.action.kind) {
         case 'charging':
         case 'side':
-        case 'pump':
         case 'slide':
           actionNode.position.z -= tr * k;
+          break;
+        case 'pump':
+          actionNode.position.z -= tr * k;
+          if (boltNode) boltNode.position.z = -boltTravel * k;
           break;
         case 'bolt': {
           const lift = Math.min(1, k / 0.3);
@@ -372,7 +393,7 @@ export function buildWeaponMesh(
       }
     },
     setBoltT(t: number): void {
-      if (boltNode) boltNode.position.z = -BOLT_TRAVEL * Math.max(0, Math.min(1, t));
+      if (boltNode && layout.action.kind !== 'pump') boltNode.position.z = -boltTravel * Math.max(0, Math.min(1, t));
     },
     setTriggerT(t: number): void {
       if (triggerNode) triggerNode.rotation.x = 0.24 * Math.max(0, Math.min(1, t));
