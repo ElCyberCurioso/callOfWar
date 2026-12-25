@@ -8,6 +8,8 @@
  *   metal   — bare metal: buckles, eyelets, zips
  *   skin    — painted face, pores, sweat, translucency
  *   gloves  — knitted cloth; accent — patches; rel — team strips; lens — coated goggles
+ *   baked   — body made in Blender: one atlas (colour variation, normals, AO/roughness/metal) × vertex paint;
+ *             face is the same atlas with light bleeding through the skin
  *   far     — LOD 1: everything but the strips in one draw call (white base × baked colours)
  *
  * Colour space: PBR works in linear light, StandardMaterial (verylow) in gamma. Vertex colours follow it.
@@ -54,10 +56,10 @@ export function resolveLook(c: PlayerCosmetics, op: OperatorDef): ResolvedLook {
   };
 }
 
-export type AvatarMatKey = 'uniform' | 'vest' | 'gear' | 'metal' | 'skin' | 'gloves' | 'accent' | 'rel' | 'lens' | 'far';
+export type AvatarMatKey = 'uniform' | 'vest' | 'gear' | 'metal' | 'skin' | 'gloves' | 'accent' | 'rel' | 'lens' | 'far' | 'baked' | 'face';
 
 /** Metres per texture repeat (also baked into the cached geometry). */
-export const TILE = { uniform: 0.18, vest: 0.11, gear: 0.24, metal: 0.2, skin: 1, gloves: 0.12, accent: 0.09, rel: 1, lens: 1, far: 0.18 } as const satisfies Record<AvatarMatKey, number>;
+export const TILE = { uniform: 0.18, vest: 0.11, gear: 0.24, metal: 0.2, skin: 1, gloves: 0.12, accent: 0.09, rel: 1, lens: 1, far: 0.18, baked: 1, face: 1 } as const satisfies Record<AvatarMatKey, number>;
 
 const cheapOf = (a: AssetManager): boolean => useCheapMaterials(a.graphics);
 /** Detail map, translucency: medium presets and up. */
@@ -150,6 +152,10 @@ export function vestMat(a: AssetManager, color: string): Material {
 export function gearMat(a: AssetManager): Material {
   return textured(a, 'av:gear', [1, 1, 1], 'leather', { roughness: 0.64, pattern: 'rubber', tile: TILE.gear, normalStrength: 0.4 }, { detail: 0.9, detailScale: 0.4, bump: 0.2 });
 }
+/** Painted metal: the gear finish without its woven detail, which takes 0.1 s to paint. */
+export function grenadeMat(a: AssetManager): Material {
+  return textured(a, 'av:grenade', [1, 1, 1], 'leather', { roughness: 0.64, pattern: 'rubber', tile: TILE.gear, normalStrength: 0.4 });
+}
 export function metalMat(a: AssetManager): Material {
   return a.material('av:metal', { color: paint(a, [0.4, 0.39, 0.37], null), roughness: 0.28, metallic: 1, pattern: null, tile: TILE.metal });
 }
@@ -159,6 +165,15 @@ export function skinPaint(hex: string): RGB {
   const y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
   Color3.LerpToRef(c, new Color3(y * 1.42, y * 0.9, y * 0.68), 0.55, c);
   return [c.r, c.g, c.b];
+}
+/** Thin-skin translucency (no scattering prepass): light wraps past the terminator, tinted by blood. */
+function translucentSkin(m: PBRMaterial): void {
+  m.subSurface.isTranslucencyEnabled = true;
+  m.subSurface.translucencyIntensity = 0.22;
+  m.subSurface.tintColor = new Color3(0.85, 0.28, 0.17);
+  m.subSurface.tintColorAtDistance = 0.012;
+  m.subSurface.minimumThickness = 0.004;
+  m.subSurface.maximumThickness = 0.012;
 }
 export function skinMat(a: AssetManager, color: string): Material {
   const key = `av:skin:${color}`;
@@ -171,13 +186,7 @@ export function skinMat(a: AssetManager, color: string): Material {
   const col = cheap ? lin.toGammaSpace().scale(CHEAP_GAIN / SKIN_BASE) : lin.scale(1 / base);
   const m = a.material(key, { color: col, roughness: cheap ? 0.55 : 1, metallic: 0, tile: 1, texture: t.color, orm: cheap ? null : t.orm, bump: cheap ? null : t.normal });
   if (m instanceof PBRMaterial && rich(a)) {
-    // thin-skin translucency (no scattering prepass): light wraps past the terminator, tinted by blood
-    m.subSurface.isTranslucencyEnabled = true;
-    m.subSurface.translucencyIntensity = 0.22;
-    m.subSurface.tintColor = new Color3(0.85, 0.28, 0.17);
-    m.subSurface.tintColorAtDistance = 0.012;
-    m.subSurface.minimumThickness = 0.004;
-    m.subSurface.maximumThickness = 0.012;
+    translucentSkin(m);
   }
   return m;
 }
@@ -203,19 +212,66 @@ export function farMat(a: AssetManager): Material {
   return textured(a, 'av:far', [1, 1, 1], 'linen', { roughness: 0.84, pattern: 'fabric', tile: TILE.far, normalStrength: 0.4 });
 }
 
+/** Atlas of the soldier baked in Blender. The colour map only holds variation (mean 0.8): the paint is in the vertices. */
+export function bakedMat(a: AssetManager, face = false): Material {
+  if (!a.model('soldier')) return gearMat(a);
+  const m = atlasMat(a, 'soldier', face ? 'av:face' : 'av:baked');
+  if (face && rich(a) && m instanceof PBRMaterial && !m.metadata) {
+    m.metadata = { translucent: true };
+    translucentSkin(m);
+  }
+  return m;
+}
+
+/** First-person arms baked in Blender (arms.glb). */
+export const bakedArmsMat = (a: AssetManager): Material => atlasMat(a, 'arms', 'av:arms');
+
+function atlasMat(a: AssetManager, id: 'soldier' | 'arms', key: string): Material {
+  if (a.hasMaterial(key)) return a.getMaterial(key) as Material;
+  const m = a.material(key, {
+    color: Color3.White(),
+    roughness: 1,
+    metallic: 1,
+    texture: a.modelTexture(id, 'color'),
+    bump: a.modelTexture(id, 'normal'),
+    orm: a.modelTexture(id, 'orm'),
+    vertexColors: true,
+  });
+  if (m instanceof PBRMaterial) m.invertNormalMapX = true; // the geometry is a mirror image of the glTF one
+  return m;
+}
+
 export type AvatarMaterials = Record<AvatarMatKey, Material>;
 
+/**
+ * Each material is made when it is first asked for: painting the cloth and skin textures takes tenths of a second, and the
+ * models made in Blender do not use them.
+ */
+export function onDemand<T extends object>(make: { [K in keyof T]: () => T[K] }): T {
+  const out = {} as T;
+  for (const k of Object.keys(make) as (keyof T)[]) {
+    const keep = (value: T[keyof T]): T[keyof T] => {
+      Object.defineProperty(out, k, { value, writable: true, enumerable: true, configurable: true });
+      return value;
+    };
+    Object.defineProperty(out, k, { get: () => keep(make[k]()), set: keep, enumerable: true, configurable: true });
+  }
+  return out;
+}
+
 export function avatarMaterials(a: AssetManager, look: ResolvedLook, rel: Relation): AvatarMaterials {
-  return {
-    uniform: uniformMat(a, look.uniform),
-    vest: vestMat(a, look.vest),
-    gear: gearMat(a),
-    metal: metalMat(a),
-    skin: skinMat(a, look.skin),
-    gloves: glovesMat(a, look.gloves),
-    accent: accentMat(a, look.accent),
-    rel: relationMat(a, rel),
-    lens: lensMat(a),
-    far: farMat(a),
-  };
+  return onDemand<AvatarMaterials>({
+    uniform: () => uniformMat(a, look.uniform),
+    vest: () => vestMat(a, look.vest),
+    gear: () => gearMat(a),
+    metal: () => metalMat(a),
+    skin: () => skinMat(a, look.skin),
+    gloves: () => glovesMat(a, look.gloves),
+    accent: () => accentMat(a, look.accent),
+    rel: () => relationMat(a, rel),
+    lens: () => lensMat(a),
+    far: () => farMat(a),
+    baked: () => bakedMat(a),
+    face: () => bakedMat(a, true),
+  });
 }

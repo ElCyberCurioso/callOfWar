@@ -9,7 +9,7 @@ Player avatars, weapons, the viewmodel, the menu scene and camera effects are do
 
 | File | Purpose |
 |---|---|
-| `mapRenderer.ts` | `buildMapVisual(scene, map, gfx, assets) → MapVisual` |
+| `mapRenderer.ts` | `buildMapVisual(scene, map, gfx, assets) → MapVisual`; `mapVisualSteps(…)`, the same a piece per step |
 | `props/*.ts` | One generator per `MapProp.kind`, plus a generic fallback |
 | `weather.ts` | `WeatherSystem`: snow, rain, dust or embers that follow the camera |
 | `minimap.ts` | `buildMinimap(map, opts)`: top-down canvas and coordinate transforms |
@@ -22,7 +22,8 @@ Every module is free of side effects on import (`core/adapters.ts` globs `render
 ## MapVisual (`mapRenderer.ts`)
 
 ```ts
-const visual = buildMapVisual(scene, map, gfx, assets);   // synchronous
+const visual = buildMapVisual(scene, map, gfx, assets);   // synchronous, over 1.5 s: dev pages only
+const visual = await runInSlices(mapVisualSteps(scene, map, gfx, assets), alive);   // a match (`core/slices.ts`); null if it was closed
 visual.update(dtMs, camera.globalPosition);              // every frame
 visual.setGraphics(gfx);  visual.setWeatherEnabled(on);  visual.dispose();
 visual.minimap.canvas / .worldToMinimap(x, z) → {u, v} (0..1, north up) / .minimapToWorld / .bounds
@@ -31,6 +32,7 @@ visual.groundHeightAt(x, z, fromY)   visual.coverHeightAt(x, z)   visual.stats
 
 How it builds a map:
 - **Boxes:** visible boxes are merged into one mesh per `pattern:roughness:metallic` signature. The albedo comes from vertex colours, and the UVs are world-aligned at `material.tile`. Emissive and alpha materials (glass, grates) keep their own meshes. Boxes with `visible: false` are not drawn: clips, bounds, and the `solid:<kind>` collision of solid props.
+- **Modules:** boxes tagged as covers, crates, pallets or ruins are filled with copies of the Blender modules (`props/modules.ts`, one draw call). Collision does not change; a slightly smaller box casts the shadow. Without `props.glb` (verylow, failed download) the plain box is drawn.
 - **Props:** all props are merged per material, with one emissive mesh per colour. Signs share one text atlas. Water uses a scrolling normal map.
 - **Lighting:** the sky (`sky.ts`) provides the environment texture. Exp² fog takes its density from the theme and from `drawDistance`. There is a hemispheric light and a sun.
 - **Baked light:** from `low` up, `surface/lightVolume.ts` bakes one bounce of sky, sun and lamps into a 1 m grid plus a 0.4 m occupancy grid. `surface/surfacePlugin.ts` adds it to every static material as ambient light, together with corner dirt, worn edges and weather. The hemispheric light then only lights actors. `exposure.ts` reads the same grid to adapt the camera exposure.
@@ -85,7 +87,7 @@ fx.update(dtMs);  fx.setGraphics(gfx);  fx.clear();  fx.dispose();
 ## EntityVisuals and ZoneVisuals (`entities.ts`)
 
 ```ts
-const ents = new EntityVisuals(scene, assets, gfx);  ents.prewarm();
+const ents = new EntityVisuals(scene, assets, gfx);  for (const _ of ents.prewarmSteps());   // or prewarm()
 ents.upsert(entityState, 'ally' | 'enemy' | 'self', snapshotDtMs?);  ents.remove(id);
 ents.update(dtMs);  ents.getVisualPosition(id, outVec3);  ents.clear();  ents.setGraphics(gfx);  ents.dispose();
 const zones = new ZoneVisuals(scene, gfx);
@@ -154,4 +156,5 @@ These figures come from the `high` preset at 1080p-class resolution, in the dev 
 - **Presets:** foundry with an explosion uses 38 draw calls on verylow, 44 on low, 60 on medium, 58 on high and 66 on ultra.
 - **Effects:** an explosion with smoke adds about 8 draw calls. The full entity showcase (all 27 kinds at once, both relations, zones) adds about 110 to 150, which is a worst case.
 - **Textures:** about 80 to 100 MB, all 512 px or smaller. The total is stable across map rebuilds.
-- **Prewarm:** `prewarm()` on effects and entities compiles every shader at load time, which avoids a hitch on the first grenade or streak.
+- **Prewarm:** `prewarm()` on effects and `prewarmSteps()` on entities build everything at load time. `engine/warmScene.ts` then compiles the shaders of what is visible while the loading message is still up (`GameEngine.held` stops the drawing), and those of hidden meshes in small bites during the first seconds, which avoids a hitch on the first grenade or streak.
+- **New work at load time:** put a `yield` between its pieces; nothing should run for more than about 100 ms without one. A material that is not always needed goes in `onDemand` (`avatar/amat.ts`).

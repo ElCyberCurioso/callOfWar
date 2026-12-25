@@ -36,9 +36,10 @@ import { GeoBatch, tr, under } from './geo';
 import { Rig, type BoneSpec } from './avatar/rig';
 import { useCheapMaterials } from '../engine/graphicsSettings';
 import { buildFpArms } from './avatar/fpArms';
-import { accentMat, gearMat, glovesMat, metalMat, paintVertex, sleeveMat, type AvatarMatKey } from './avatar/amat';
+import { accentMat, gearMat, glovesMat, grenadeMat, metalMat, paintVertex, bakedArmsMat, onDemand, sleeveMat, type AvatarMatKey } from './avatar/amat';
 import type { Material } from '@babylonjs/core/Materials/material';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
+import { FP, fpClips, sampleFp, type FpClip, type FpClips, type FpCue } from './fpClips';
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
 import { bump, clamp, clamp01, damp, easeInOutCubic, lerp, sinNoise, smoothstep, window01 } from '../animation/easing';
@@ -72,6 +73,8 @@ export interface ViewModelInput {
   reloadT: number | null;
   /** Empty reload (chamber / bolt / slide release added). */
   reloadEmpty: boolean;
+  /** Magazine empty: the bolt stays back. */
+  dry?: boolean;
   /**
    * Weapon switch progress 0..1, null when idle. 0..0.5 lowers the previously shown weapon,
    * 0.5..1 raises `activeSlot`.
@@ -146,6 +149,8 @@ function addPose(o: Pose, p: Pose, w: number): void {
 /** Hip hold: right wrist (gripR anchor) position + weapon rotation, camera space. */
 const HIP_LONG = pose(0.17, -0.235, 0.6, 0.0, -0.045, 0.03);
 const HIP_HAND = pose(0.12, -0.2, 0.62, 0.0, -0.035, 0.0);
+/** Left wrist at the magazine pouch, below the view (camera space). */
+const POUCH = pose(-0.17, -0.5, 0.2, -0.35, 0.25, 0.9);
 const SPRINT_LONG = pose(-0.03, -0.035, -0.06, 0.42, -0.85, 0.5);
 const SPRINT_HAND = pose(-0.03, -0.07, -0.1, 0.95, -0.25, 0.1);
 
@@ -193,6 +198,8 @@ export class ViewModel {
   private moodSrc: HemisphericLight | null | undefined = undefined;
   /** Called by fire() with world-aligned muzzle/eject info. */
   onShot: ((e: ViewModelShot) => void) | null = null;
+  /** Moments of the reload clips that sound (magazine out / in, bolt). Not called without clips. */
+  onReloadCue: ((cue: FpCue) => void) | null = null;
 
   // animation state
   private t = 0;
@@ -207,6 +214,12 @@ export class ViewModel {
   private cycleT = -1;
   private cycleDur = 0.6;
   private slideKick = 0;
+  /** Seconds since the last shot, for the firing clip (-1: over). */
+  private shotT = -1;
+  private reloadPrev = -1;
+  private readonly clips: FpClips | null;
+  private readonly fp = new Float32Array(FP.N);
+  private readonly pouch = new Matrix();
   private readonly kickZ = new Spring(0, 420, 0.6);
   private readonly kickRx = new Spring(0, 380, 0.5);
   private readonly kickRy = new Spring(0, 300, 0.55);
@@ -242,6 +255,9 @@ export class ViewModel {
     gfx: GraphicsSettings,
   ) {
     this.fovDeg = gfx.viewmodelFov;
+    this.clips = fpClips(assets.model('fpanim'));
+    Quaternion.RotationYawPitchRollToRef(POUCH.ry, POUCH.rx, POUCH.rz, this.qA);
+    Matrix.ComposeToRef(Vector3.OneReadOnly, this.qA, new Vector3(POUCH.x, POUCH.y, POUCH.z), this.pouch);
     this.reduceMotion = gfx.reduceMotion;
     const cam = new TargetCamera('viewmodel:cam', Vector3.Zero(), scene, false);
     cam.parent = worldCamera;
@@ -334,17 +350,17 @@ export class ViewModel {
     for (const m of this.armMeshes) m.dispose(false, false);
     this.armMeshes = [];
     const a = this.assets;
-    const mats: Partial<Record<AvatarMatKey, Material>> = {
-      uniform: sleeveMat(a, this.sleeveColor),
-      gloves: glovesMat(a, this.gloveColor),
-      gear: gearMat(a),
-      accent: accentMat(a, this.accentColor),
-      metal: metalMat(a),
-    };
-    const gear = mats.gear as Material;
+    const mats = onDemand<Partial<Record<AvatarMatKey | 'arms', Material>>>({
+      arms: () => bakedArmsMat(a),
+      uniform: () => sleeveMat(a, this.sleeveColor),
+      gloves: () => glovesMat(a, this.gloveColor),
+      gear: () => gearMat(a),
+      accent: () => accentMat(a, this.accentColor),
+      metal: () => metalMat(a),
+    });
     const rig = this.rig;
     const look = { uniform: this.sleeveColor, vest: this.sleeveColor, accent: this.accentColor, gloves: this.gloveColor, skin: '#c68f6a', helmet: 'none', mask: 'none' } as const;
-    const parts = buildFpArms(a, rig, UA, FA, look).map((p) => ({ ...p, mat: mats[p.key] ?? gear }));
+    const parts = buildFpArms(a, rig, UA, FA, look).map((p) => ({ ...p, mat: mats[p.key] ?? gearMat(a) }));
     const bounds = { min: new Vector3(-1.5, -1.5, -1.5), max: new Vector3(1.5, 1.5, 1.5) };
     const meshes = rig.buildSkinned(parts, 'viewmodel:arms', bounds);
     for (const m of meshes) {
@@ -355,7 +371,8 @@ export class ViewModel {
     this.armMeshes = meshes;
     // grenade (left hand, shown during throws)
     if (!this.grenade) {
-      // the gear material is a white base: paint comes from the vertices
+      // a white base: paint comes from the vertices
+      const mat = grenadeMat(a);
       const cheap = useCheapMaterials(a.graphics);
       const shade = (r: number, gr: number, b: number): { color: Color3 } => {
         const c = paintVertex([r, gr, b], cheap);
@@ -363,12 +380,12 @@ export class ViewModel {
       };
       const olive = shade(0.1, 0.115, 0.062);
       const steel = shade(0.16, 0.16, 0.155);
-      const g = new GeoBatch(a.uvScaleOf(gear.name));
+      const g = new GeoBatch(a.uvScaleOf(mat.name));
       g.ellipsoid(tr(0, 0, 0), 0.058, 0.072, 0.058, 12, olive);
       g.cyl(tr(0, 0.045, 0), 0.026, 0.03, 0.03, 10, steel);
       g.box(tr(0.016, 0.03, 0, 0, 0, -0.35), 0.01, 0.06, 0.016, steel);
       g.torus(tr(-0.02, 0.062, 0, Math.PI / 2, 0, 0), 0.022, 0.004, 10, steel);
-      const mesh = g.build('viewmodel:grenade', this.scene, gearMat(a), rig.node('handL'));
+      const mesh = g.build('viewmodel:grenade', this.scene, mat, rig.node('handL'));
       if (mesh) {
         mesh.position.set(0.035, -0.095, 0.0);
         mesh.layerMask = VIEWMODEL_LAYER;
@@ -381,6 +398,7 @@ export class ViewModel {
 
   setGloves(color: string): void {
     this.gloveColor = color;
+    if (this.assets.model('arms')) return this.buildArms(); // the paint is in the vertices
     const mat = glovesMat(this.assets, color);
     for (const m of this.armMeshes) if ((m.metadata as { matKey?: string } | null)?.matKey === 'gloves') m.material = mat;
   }
@@ -388,6 +406,10 @@ export class ViewModel {
   /** Sleeve (uniform) colour, optional accent (patch/watch face). */
   setSleeves(color: string, accent?: string): void {
     this.sleeveColor = color;
+    if (this.assets.model('arms')) {
+      this.accentColor = accent ?? this.accentColor;
+      return this.buildArms();
+    }
     const mat = sleeveMat(this.assets, color);
     for (const m of this.armMeshes) if ((m.metadata as { matKey?: string } | null)?.matKey === 'uniform') m.material = mat;
     if (accent) {
@@ -475,6 +497,7 @@ export class ViewModel {
     this.kickRy.impulse(r * 0.9 * k * (1 - ads * 0.7));
     this.kickRz.impulse((r * 1.6 + 0.5) * k * (1 - ads * 0.5));
     if (w) {
+      if (w.actionKind === 'charging') this.shotT = 0;
       if (w.actionKind === 'slide' || w.actionKind === 'side') this.slideKick = 1;
       if (w.actionKind === 'bolt' || w.actionKind === 'pump') this.cycleT = 0;
     }
@@ -652,10 +675,14 @@ export class ViewModel {
     addPose(p, pose(0, 0.012, 0, -0.05, 0, 0), this.airW * notAds);
 
     // idle breathing (less when aiming)
-    const br = Math.sin(this.t * 1.55);
     const breathA = (1 - 0.9 * ads) * rm;
-    p.y += br * 0.0028 * breathA;
-    p.rx += Math.sin(this.t * 1.55 + 0.7) * 0.006 * breathA;
+    if (this.clips) {
+      const c = this.clips.respirar;
+      this.addGun(p, sampleFp(c, (this.t / c.seconds) % 1, this.fp), breathA);
+    } else {
+      p.y += Math.sin(this.t * 1.55) * 0.0028 * breathA;
+      p.rx += Math.sin(this.t * 1.55 + 0.7) * 0.006 * breathA;
+    }
     p.ry += sinNoise(this.t * 0.35, 3) * 0.005 * breathA;
     // walk/sprint bob (figure-8)
     const bobAmp = this.bobW * (1 - 0.82 * ads) * rm * (1 + this.sprintW * 0.9);
@@ -702,10 +729,42 @@ export class ViewModel {
     let relW = 0; // reload pose weight
     let actionT = 0;
     let magOff: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+    // clips: left hand at the pouch / bolt release, position of the bolt and the trigger
+    let pouchW = 0;
+    let relH = 0;
+    let boltT = s.dry ? 1 : 0;
+    let trigT = 0;
     const pumpGun = w.actionKind === 'pump';
 
     // reload
-    if (s.reloadT !== null && s.reloadT !== undefined) {
+    if (this.shotT >= 0 && this.clips) {
+      const c = this.clips.disparo;
+      this.shotT += dt;
+      if (this.shotT >= c.seconds) this.shotT = -1;
+      else {
+        const f = sampleFp(c, this.shotT / c.seconds, this.fp);
+        this.addGun(p, f, rm * (1 - 0.65 * ads));
+        boltT = Math.max(boltT, f[FP.parts] as number);
+        trigT = f[FP.parts + 2] as number;
+      }
+    }
+    const clip = this.reloadClip(w, s);
+    if (clip && s.reloadT !== null) {
+      const t = clamp01(s.reloadT);
+      const f = sampleFp(clip, t, this.fp);
+      this.addGun(p, f, 1);
+      magOff = [f[FP.mag] as number, f[FP.mag + 1] as number, f[FP.mag + 2] as number, f[FP.mag + 3] as number, f[FP.mag + 4] as number];
+      magW = f[FP.hand] as number;
+      pouchW = f[FP.hand + 1] as number;
+      relH = f[FP.hand + 2] as number;
+      boltT = f[FP.parts] as number;
+      relW = window01(t, 0, 0.14, 0.86, 1) * 0.4;
+      // a new reload starts over; marks already behind at the first frame seen are skipped
+      if (this.reloadPrev < 0 || t < this.reloadPrev) this.reloadPrev = Math.max(0, t - 0.05);
+      for (const q of clip.cues) if (q.at > this.reloadPrev && q.at <= t) this.onReloadCue?.(q.cue);
+      this.reloadPrev = Math.max(t, 1e-6);
+      this.cycleT = -1;
+    } else if (s.reloadT !== null && s.reloadT !== undefined) {
       const r = this.reloadAnim(w, clamp01(s.reloadT), s.reloadEmpty);
       addPose(p, r.pose, 1);
       magW = r.magW;
@@ -716,6 +775,7 @@ export class ViewModel {
       magOff = r.mag;
       this.cycleT = -1;
     }
+    if (s.reloadT === null) this.reloadPrev = -1;
     // bolt / pump cycling after a shot
     if (this.cycleT >= 0) {
       this.cycleT += dt / this.cycleDur;
@@ -798,6 +858,8 @@ export class ViewModel {
 
     // weapon parts
     w.setActionT(actionT);
+    w.setBoltT(boltT);
+    w.setTriggerT(trigT);
     w.setMagOffset(magOff[0], magOff[1], magOff[2], magOff[3], magOff[4]);
     if (w.laserBeam || w.flashlight) w.setLightsEnabled(true);
 
@@ -821,6 +883,20 @@ export class ViewModel {
       Vector3.LerpToRef(this.vA, throwPos, freeL, this.vB);
       Quaternion.SlerpToRef(this.qA, this.qB, freeL, this.qC);
       Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vB, this.mC);
+    } else if (pouchW > 0.001 || relH > 0.001) {
+      // one anchor after another, in the order of the constraints in Blender
+      this.anchorInArms(null, leftBase, 0, this.mC);
+      if (pouchW > 0.001) {
+        this.pouch.multiplyToRef(this.root.getWorldMatrix(), this.mA);
+        this.mA.multiplyToRef(this.mD, this.mB);
+        this.blendAnchor(this.mC, this.mB, pouchW);
+      }
+      for (const [n, k] of [[w.magHand, magW], [w.releaseHand, relH]] as const) {
+        if (k <= 0.001) continue;
+        n.computeWorldMatrix(true);
+        n.getWorldMatrix().multiplyToRef(this.mD, this.mB);
+        this.blendAnchor(this.mC, this.mB, k);
+      }
     } else if (magW > 0.001) {
       this.anchorInArms(w.magHand, leftBase, magW, this.mC);
     } else if (actLW > 0.001) {
@@ -862,8 +938,13 @@ export class ViewModel {
     if (!other || t <= 0.001) return;
     other.computeWorldMatrix(true);
     other.getWorldMatrix().multiplyToRef(this.mD, this.mB);
+    this.blendAnchor(out, this.mB, t);
+  }
+
+  /** out = out → other, blended by `t` (position and turn). */
+  private blendAnchor(out: Matrix, other: Matrix, t: number): void {
     out.decompose(this.sc, this.qA, this.vA);
-    this.mB.decompose(this.sc, this.qB, this.vB);
+    other.decompose(this.sc, this.qB, this.vB);
     Vector3.LerpToRef(this.vA, this.vB, t, this.vA);
     Quaternion.SlerpToRef(this.qA, this.qB, t, this.qC);
     Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vA, out);
@@ -885,6 +966,29 @@ export class ViewModel {
     this.mB.invertToRef(this.mB);
     target.multiplyToRef(this.mB, this.mA);
     this.mA.decompose(this.sc, hand.rotationQuaternion as Quaternion, this.vB);
+  }
+
+  private addGun(p: Pose, f: Float32Array, k: number): void {
+    const o = this.tmpP;
+    o.x = f[FP.gun] as number;
+    o.y = f[FP.gun + 1] as number;
+    o.z = f[FP.gun + 2] as number;
+    o.rx = f[FP.gun + 3] as number;
+    o.ry = f[FP.gun + 4] as number;
+    o.rz = f[FP.gun + 5] as number;
+    addPose(p, o, k);
+  }
+
+  /** Clip for this reload: rifles with a detachable magazine and a bolt release. */
+  private reloadClip(w: WeaponMesh, s: ViewModelInput): FpClip | null {
+    if (!this.clips || w.actionKind !== 'charging' || w.isHandgun) return null;
+    return s.reloadEmpty ? this.clips.recarga_vacia : this.clips.recarga;
+  }
+
+  /** True when the reload of the shown weapon follows a clip, and so `onReloadCue` marks its sounds. */
+  get reloadCues(): boolean {
+    const w = this.weapon;
+    return !!this.clips && !!w && w.actionKind === 'charging' && !w.isHandgun;
   }
 
   /** Reload choreography per action/magazine type. */

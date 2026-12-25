@@ -270,10 +270,11 @@ function inFront(f: Face, u0: number, u1: number, v0: number, v1: number): [numb
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.max(a[2], b[2])];
 }
 
-export function planDecals(map: MapDef, cap: number): Decal[] {
+/** `skip`: boxes whose faces are not flat (dressed with a model), left without decals. */
+export function planDecals(map: MapDef, cap: number, skip?: (b: MapBox) => boolean): Decal[] {
   const rng = mulberry32(hashString(`${map.id}:decals`));
   const index = visibleBoxes(map);
-  const faces = exposedFaces(map);
+  const faces = skip ? exposedFaces(map).filter((f) => !skip(map.boxes[f.box] as MapBox)) : exposedFaces(map);
   const cumulative: number[] = [];
   let area = 0;
   for (const f of faces) {
@@ -476,6 +477,46 @@ export function planDebris(map: MapDef, mix: Partial<Record<DebrisKind, number>>
       any = true;
     }
     if (any) placed++;
+  }
+  return out;
+}
+
+/** Tallest rubble heap: ankle height, never cover. */
+export const PILE_MAX_HEIGHT = 0.3;
+/** Half length along the wall and depth of a heap. */
+const PILE_HALF = 0.95;
+const PILE_DEPTH = 0.8;
+
+export interface Pile {
+  x: number;
+  y: number;
+  z: number;
+  /** Turn that takes local +z to the wall normal. */
+  yaw: number;
+  seed: number;
+}
+
+/** Heaps of rubble against walls, away from spawns, objectives, doors and each other. Their origin is on the wall. */
+export function planPiles(map: MapDef, count: number): Pile[] {
+  const rng = mulberry32(hashString(`${map.id}:piles`));
+  const index = solidBoxes(map);
+  // only things that crumble: masonry walls, not crates, fences or containers
+  const crumbles = (f: Face): boolean => {
+    const b = map.boxes[f.box] as MapBox;
+    const p = map.materials[b.material]?.pattern;
+    return (p === 'concrete' || p === 'brick') && !/^cover_|planter/.test(b.tag ?? '') && f.u1 - f.u0 > 2 * PILE_HALF && f.v1 - f.v0 > 1.8;
+  };
+  const faces = baseFaces(map).filter(crumbles);
+  const out: Pile[] = [];
+  if (!faces.length) return out;
+  for (let attempt = 0; attempt < count * 30 && out.length < count; attempt++) {
+    const c = wallBase(map, index, faces, rng, 0);
+    if (!c || nearKeepOut(map, c.x, c.y, c.z, 2.5, 3) || out.some((p) => Math.hypot(p.x - c.x, p.z - c.z) < 6)) continue;
+    const r = 0.2;
+    let free = true;
+    for (let u = -PILE_HALF + r; free && u <= PILE_HALF - r + 1e-6; u += 0.25)
+      for (let d = r + 0.01; free && d <= PILE_DEPTH; d += 0.25) free = freeSpot(index, c.x + c.tx * u + c.nx * d, c.y, c.z + c.tz * u + c.nz * d, r, 1);
+    if (free) out.push({ x: c.x, y: c.y, z: c.z, yaw: Math.atan2(c.nx, c.nz), seed: rng() });
   }
   return out;
 }

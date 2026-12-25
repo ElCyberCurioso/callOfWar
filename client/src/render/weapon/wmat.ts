@@ -21,6 +21,7 @@ import { PBRMaterial } from '@babylonjs/core/Materials/PBR/pbrMaterial';
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
 import { Texture } from '@babylonjs/core/Materials/Textures/texture';
 import type { Material } from '@babylonjs/core/Materials/material';
+import type { BaseTexture } from '@babylonjs/core/Materials/Textures/baseTexture';
 import type { Scene } from '@babylonjs/core/scene';
 import type { Observer } from '@babylonjs/core/Misc/observable';
 import type { CamoDef } from '@zf/shared/types/content';
@@ -107,23 +108,18 @@ function gunMaterial(assets: AssetManager, key: string, color: Color3, surf: Gun
   return mat;
 }
 
-/** Body material for a camo (or the weapon's base colour when camo is null). */
-export function bodyMaterial(assets: AssetManager, baseColor: string, camo: CamoDef | null): Material {
-  if (!camo) {
-    // black anodising shows the metal below; sand / olive are ceramic coatings, half pigment
-    const light = Math.min(1, lum(hexColor(baseColor).toLinearSpace()) / 0.3);
-    return gunMaterial(assets, `wpn:body:base:${baseColor}`, finishColor(baseColor, 'alu'), { metallic: 0.9 - 0.3 * light, roughness: 0.48 + 0.07 * light, stipple: 0, painted: false, wear: 1 });
-  }
-  const key = `wpn:body:camo:${camo.id}`;
-  const hit = assets.getMaterial(key);
-  if (hit) return hit;
+/** Albedo of a camo: its pattern (which carries the colours) or its plain colour, linear. */
+export function camoAlbedo(assets: AssetManager, camo: CamoDef): { color: Color3; textured: boolean; texture: BaseTexture | null } {
   const textured = camo.kind === 'pattern' || camo.kind === 'animated';
   const lin = hexColor(camo.colors[0] ?? '#444444').toLinearSpace();
   // polished metals: the design colour is what one sees, the reflectance behind it is higher
   const k = camo.kind === 'metal' ? 1.45 : 1;
-  const color = new Color3(Math.min(1, lin.r * k), Math.min(1, lin.g * k), Math.min(1, lin.b * k));
-  const surf: GunSurface = { metallic: camo.metallic, roughness: camo.roughness, stipple: 0.3, painted: true, wear: camo.kind === 'metal' ? 0.35 : 0.8 };
-  const mat = gunMaterial(assets, key, color, surf, textured ? { camo, pattern: null } : {});
+  const color = textured ? Color3.White() : new Color3(Math.min(1, lin.r * k), Math.min(1, lin.g * k), Math.min(1, lin.b * k));
+  return { color, textured, texture: textured ? assets.camoTexture(camo) : null };
+}
+
+/** Coats of the special camos: iridescence, tinted clear coat, animated glow. */
+export function camoFinish(assets: AssetManager, mat: Material, camo: CamoDef): void {
   if (mat instanceof PBRMaterial) {
     if (camo.id === 'iridescent' || (camo.kind === 'metal' && camo.colors.length >= 3)) {
       mat.iridescence.isEnabled = true;
@@ -146,6 +142,22 @@ export function bodyMaterial(assets: AssetManager, baseColor: string, camo: Camo
     mat.metadata = { pulseColor: pulse };
     registerAnimated(assets.scene, mat);
   }
+}
+
+/** Body material for a camo (or the weapon's base colour when camo is null). */
+export function bodyMaterial(assets: AssetManager, baseColor: string, camo: CamoDef | null): Material {
+  if (!camo) {
+    // black anodising shows the metal below; sand / olive are ceramic coatings, half pigment
+    const light = Math.min(1, lum(hexColor(baseColor).toLinearSpace()) / 0.3);
+    return gunMaterial(assets, `wpn:body:base:${baseColor}`, finishColor(baseColor, 'alu'), { metallic: 0.9 - 0.3 * light, roughness: 0.48 + 0.07 * light, stipple: 0, painted: false, wear: 1 });
+  }
+  const key = `wpn:body:camo:${camo.id}`;
+  const hit = assets.getMaterial(key);
+  if (hit) return hit;
+  const { color, textured } = camoAlbedo(assets, camo);
+  const surf: GunSurface = { metallic: camo.metallic, roughness: camo.roughness, stipple: 0.3, painted: true, wear: camo.kind === 'metal' ? 0.35 : 0.8 };
+  const mat = gunMaterial(assets, key, color, surf, textured ? { camo, pattern: null } : {});
+  camoFinish(assets, mat, camo);
   return mat;
 }
 

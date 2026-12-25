@@ -5,12 +5,13 @@
 import { tr, under } from '../geo';
 import { useCheapMaterials } from '../../engine/graphicsSettings';
 import type { AssetManager } from '../../engine/assets';
-import { SLEEVE_TILE, TILE, type AvatarMatKey, type ResolvedLook } from './amat';
+import type { Matrix } from '@babylonjs/core/Maths/math.vector';
+import { SLEEVE_TILE, TILE, linearPaint, type AvatarMatKey, type ResolvedLook } from './amat';
 import { bunch, crease, foldTone, gauss, slack } from './cloth';
 import { addHand } from './hands';
 import { PAINT, makeKit } from './kit';
 import { SkinBatches, freeze, type RestFrames, type SkinData } from './rig';
-import { around, smooth, type Ring } from './skinGeo';
+import { around, smooth, type RGB, type Ring } from './skinGeo';
 
 const FRONT = Math.PI / 2;
 
@@ -37,7 +38,63 @@ function sleeve(ua: number, fa: number): Ring[] {
   ];
 }
 
-export function buildFpArms(assets: AssetManager, rest: RestFrames, ua: number, fa: number, look: ResolvedLook): { key: AvatarMatKey; data: SkinData }[] {
+/**
+ * Arms made in Blender (tools/blender/arms.py). They hang straight in the bind pose, so the weights follow from the
+ * height: upper arm, forearm and, for the glove, hand.
+ */
+function bakedArms(assets: AssetManager, rest: RestFrames, ua: number, fa: number, look: ResolvedLook): SkinData | null {
+  const doc = assets.model('arms');
+  if (!doc) return null;
+  const sep = Number(doc.extras.sep);
+  const paints: Record<string, RGB> = { uniform: linearPaint(look.uniform), gloves: linearPaint(look.gloves, 'gloves'), accent: linearPaint(look.accent) };
+  const prims = ['manga', 'mano'].flatMap((g) => (doc.meshes.get(g)?.prims ?? []).map((p) => ({ p, hand: g === 'mano' })));
+  const n = prims.reduce((s, { p }) => s + p.positions.length / 3, 0);
+  const d: SkinData = {
+    positions: new Float32Array(n * 3),
+    normals: new Float32Array(n * 3),
+    uvs: new Float32Array(n * 2),
+    colors: new Float32Array(n * 4).fill(1),
+    indices: new Uint32Array(prims.reduce((s, { p }) => s + p.indices.length, 0)),
+    bones: new Float32Array(n * 4),
+    weights: new Float32Array(n * 4),
+  };
+  const arm = (s: 'R' | 'L'): { m: Matrix; up: number; fore: number; hand: number } => ({
+    m: rest.at(`upperArm${s}`, 0, 0, 0),
+    up: rest.idx(`upperArm${s}`),
+    fore: rest.idx(`foreArm${s}`),
+    hand: rest.idx(`hand${s}`),
+  });
+  const R = arm('R');
+  const L = arm('L');
+  let v = 0;
+  let ix = 0;
+  for (const { p, hand } of prims) {
+    const c = paints[p.material] ?? [1, 1, 1];
+    d.normals.set(p.normals, v * 3);
+    d.uvs.set(p.uvs, v * 2);
+    for (let i = 0; i < p.indices.length; i++) d.indices[ix + i] = (p.indices[i] as number) + v;
+    ix += p.indices.length;
+    for (let i = 0; i < p.positions.length / 3; i++, v++) {
+      const x = p.positions[i * 3] as number;
+      const y = p.positions[i * 3 + 1] as number;
+      const a = x > 0 ? R : L;
+      d.positions[v * 3] = x - (x > 0 ? sep : -sep) + (a.m.m[12] as number);
+      d.positions[v * 3 + 1] = y + (a.m.m[13] as number);
+      d.positions[v * 3 + 2] = (p.positions[i * 3 + 2] as number) + (a.m.m[14] as number);
+      for (let q = 0; q < 3; q++) d.colors[v * 4 + q] = (c[q] as number) * (p.colors?.[i * 3 + q] ?? 1);
+      const far = hand ? smooth(-ua - fa + 0.03, -ua - fa - 0.012, y) : smooth(-ua + 0.065, -ua - 0.065, y);
+      d.bones[v * 4] = hand ? a.fore : a.up;
+      d.bones[v * 4 + 1] = hand ? a.hand : a.fore;
+      d.weights[v * 4] = 1 - far;
+      d.weights[v * 4 + 1] = far;
+    }
+  }
+  return d;
+}
+
+export function buildFpArms(assets: AssetManager, rest: RestFrames, ua: number, fa: number, look: ResolvedLook): { key: AvatarMatKey | 'arms'; data: SkinData }[] {
+  const baked = bakedArms(assets, rest, ua, fa, look);
+  if (baked) return [{ key: 'arms', data: baked }];
   const cheap = useCheapMaterials(assets.graphics);
   const sb = new SkinBatches<AvatarMatKey>({ ...TILE, uniform: SLEEVE_TILE });
   const k = makeKit(sb, rest, look, true, cheap);

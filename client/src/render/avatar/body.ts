@@ -12,6 +12,7 @@ import { useCheapMaterials } from '../../engine/graphicsSettings';
 import type { AssetManager } from '../../engine/assets';
 import { TILE, linearPaint, paintVertex, skinPaint, type AvatarMatKey, type ResolvedLook } from './amat';
 import { bakeShading, type BakeSpec } from './bake';
+import { bakedSoldier, type BakedSoldier } from './baked';
 import { bunch, crease, dAng, foldTone, gauss, slack } from './cloth';
 import { addHand } from './hands';
 import { buildHead } from './head';
@@ -43,7 +44,18 @@ export const SOLDIER_BONES: readonly BoneSpec[] = [
   { name: 'elbowR', parent: 'upperArmR', x: 0, y: -0.29, z: 0 },
   { name: 'kneeL', parent: 'thighL', x: 0, y: -0.42, z: 0 },
   { name: 'kneeR', parent: 'thighR', x: 0, y: -0.42, z: 0 },
+  // only the baked body (baked.ts) uses these: half turns of shoulder and hip, and gear that lags behind
+  { name: 'shoulderL', parent: 'chest', x: -0.205, y: 0.2, z: 0 },
+  { name: 'shoulderR', parent: 'chest', x: 0.205, y: 0.2, z: 0 },
+  { name: 'hipL', parent: 'pelvis', x: -0.1, y: -0.05, z: 0 },
+  { name: 'hipR', parent: 'pelvis', x: 0.1, y: -0.05, z: 0 },
+  { name: 'pack', parent: 'chest', x: 0, y: 0.13, z: -0.13 },
+  { name: 'pouch', parent: 'pelvis', x: 0, y: 0.08, z: -0.13 },
 ];
+
+const BONE_NAMES = SOLDIER_BONES.map((b) => b.name);
+/** Skeleton binding and clips of the soldier made in Blender, once its model is loaded. */
+export const soldierModel = (assets: AssetManager): BakedSoldier | null => bakedSoldier(assets, BONE_NAMES);
 
 export const UPPER_ARM_LEN = 0.29;
 export const FORE_ARM_LEN = 0.26;
@@ -570,6 +582,8 @@ function buildLeg(k: Kit, side: 1 | -1): void {
 export interface SoldierPart {
   key: AvatarMatKey;
   data: SkinData;
+  /** Modelled in the A-pose of the Blender skeleton. */
+  bound?: boolean;
 }
 
 const REST = new RestPose(SOLDIER_BONES);
@@ -580,7 +594,8 @@ const CACHE_MAX = 32;
 /** Every body part of a look, per material (≤ 9 parts at LOD 0, 2 at LOD 1). Results are cached on the CPU. */
 export function buildSoldierParts(assets: AssetManager, look: ResolvedLook, lod: 0 | 1): SoldierPart[] {
   const cheap = useCheapMaterials(assets.graphics);
-  const key = `${lod}|${cheap ? 1 : 0}|${look.helmet}|${look.mask}|${look.uniform}|${look.vest}|${lod ? `${look.accent}|${look.skin}|${look.gloves}` : look.gloves}`;
+  const baked = bakedSoldier(assets, BONE_NAMES);
+  const key = `${baked ? 'b' : 'p'}${lod}|${cheap ? 1 : 0}|${look.helmet}|${look.mask}|${look.uniform}|${look.vest}|${lod || baked ? `${look.accent}|${look.skin}|${look.gloves}` : look.gloves}`;
   const hit = cache.get(key);
   if (hit) {
     cache.delete(key);
@@ -589,19 +604,23 @@ export function buildSoldierParts(assets: AssetManager, look: ResolvedLook, lod:
   }
   const sb = new SkinBatches<AvatarMatKey>(TILE);
   const k = makeKit(sb, REST, look, lod === 0, cheap, true);
-  buildTorso(k);
-  buildHead(k);
-  for (const side of [1, -1] as const) {
-    buildArm(k, side);
-    buildLeg(k, side);
+  if (baked) {
+    buildHead(k, { face: false, tactical: false });
+  } else {
+    buildTorso(k);
+    buildHead(k);
+    for (const side of [1, -1] as const) {
+      buildArm(k, side);
+      buildLeg(k, side);
+    }
   }
   const paints: Partial<Record<AvatarMatKey, RGB>> = { uniform: linearPaint(look.uniform), vest: linearPaint(look.vest, 'vest'), gloves: linearPaint(look.gloves, 'gloves'), accent: linearPaint(look.accent) };
   const specs: BakeSpec[] = [];
-  for (const [id, geo] of sb.map) specs.push({ geo, occlude: id !== 'rel' && id !== 'lens', paint: paints[id] ?? null, absolute: id === 'gear' });
+  for (const [id, geo] of sb.map) if (!geo.isEmpty()) specs.push({ geo, occlude: id !== 'rel' && id !== 'lens', paint: paints[id] ?? null, absolute: id === 'gear' });
   const arm = new Set(['upperArm', 'foreArm', 'hand', 'elbow'].flatMap((b) => [REST.idx(`${b}L`), REST.idx(`${b}R`)]));
-  bakeShading(specs, (b) => (arm.has(b) ? 1 : 0), 2, cheap);
+  if (specs.length) bakeShading(specs, (b) => (arm.has(b) ? 1 : 0), 2, cheap);
   if (lod) mergeFar(sb, paints, look, cheap);
-  const out: SoldierPart[] = [];
+  const out: SoldierPart[] = baked ? baked.parts(look, lod).map((p) => ({ ...p, bound: true })) : [];
   for (const [id, geo] of sb.map) if (!geo.isEmpty()) out.push({ key: id, data: freeze(geo) });
   cache.set(key, out);
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);

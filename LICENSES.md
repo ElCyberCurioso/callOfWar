@@ -35,6 +35,7 @@ exposición, se calcula la altura a partir del normal y se guardan en WebP en `c
 | Recurso | Procedencia | Autor | Licencia | Atribución |
 |---|---|---|---|---|
 | Modelos 3D de armas, operadores, props y mapas | Geometría procedural (`client/src/render`, `shared/src/maps`) | Proyecto ZERO FRONT | Igual que el código del proyecto | No requerida |
+| Soldado, fusil AX-14, brazos, animaciones y módulos del mapa (`client/public/models`) | Modelados con código en Blender (`tools/blender`), sin recursos de terceros | Proyecto ZERO FRONT | Igual que el código del proyecto | No requerida |
 | Resto de texturas (camuflajes, desgaste, calcomanías, cielo, efectos…) | Generadas por código (`client/src/engine`, `client/src/render`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
 | Efectos de sonido, ambiente y música | Síntesis con Web Audio API (`client/src/audio`) | Proyecto ZERO FRONT | Igual que el código | No requerida |
 | Emblemas, iconos y tarjetas | Dibujados por código (SVG/Canvas) | Proyecto ZERO FRONT | Igual que el código | No requerida |

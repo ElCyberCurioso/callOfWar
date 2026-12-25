@@ -23,6 +23,7 @@ import type { AttachmentDef, AttachmentSlot, CamoDef, WeaponDef } from '@zf/shar
 import type { AssetManager } from '../engine/assets';
 import { WeaponGeo } from './weapon/wgeo';
 import { buildHandgun, buildLongGun, type ActionKind, type Anchor, type AttachSet, type WeaponLayout } from './weapon/bodies';
+import { bakedGeometry, bakedMesh, bakedModelOf, bakedWeaponMaterial } from './weapon/baked';
 import { bodyMaterial, layerUvScale, weaponMaterials, type ReticleKind, type WeaponLayer, type WeaponMaterialSet } from './weapon/wmat';
 
 export type { ActionKind, WeaponLayout } from './weapon/bodies';
@@ -66,6 +67,8 @@ export interface WeaponMesh {
   readonly magHand: TransformNode;
   /** Wrist anchor to operate the action (child of the action node when present). */
   readonly actionHand: TransformNode;
+  /** Left wrist with the thumb on the bolt release (left side of the receiver). */
+  readonly releaseHand: TransformNode;
   /** Butt / shoulder contact point. */
   readonly butt: TransformNode;
   readonly slotAnchors: Readonly<Record<AttachmentSlot, TransformNode>>;
@@ -85,6 +88,10 @@ export interface WeaponMesh {
   setCamo(camo: CamoDef | null): void;
   /** 0 = closed/forward, 1 = fully open/back (bolt: 0..0.3 lift, 0.3..1 pull). */
   setActionT(t: number): void;
+  /** Bolt carrier seen through the ejection port, 0 = closed, 1 = back (weapons with a baked model, LOD 0). */
+  setBoltT(t: number): void;
+  /** Trigger pull 0..1 (weapons with a baked model, LOD 0). */
+  setTriggerT(t: number): void;
   /** Magazine offset in weapon space (m / rad) from its seated position. */
   setMagOffset(x: number, y: number, z: number, rx?: number, rz?: number): void;
   /** Laser beam length in metres (when a laser is mounted). */
@@ -114,6 +121,10 @@ function anchorNode(name: string, scene: Scene, parent: TransformNode, a: Anchor
   if ('rx' in a) n.rotationQuaternion = Quaternion.FromEulerAngles(a.rx, a.ry, a.rz);
   return n;
 }
+
+/** Pin the trigger turns on, and how far the bolt carrier travels inside the port (weapon space). */
+const TRIGGER_PIN = { x: 0, y: -0.036, z: 0.004 };
+const BOLT_TRAVEL = 0.058;
 
 let weaponCounter = 0;
 
@@ -162,8 +173,11 @@ export function buildWeaponMesh(
     const m = matOf(l);
     return m ? layerUvScale(assets, m, l) : 1;
   }, mats.body instanceof StandardMaterial ? baseOf : null);
+  // rifles modelled in Blender: the builder leaves out what the model brings and names its groups
+  const baked = mats.body instanceof StandardMaterial ? null : bakedModelOf(assets, def.id);
+  const groups = baked ? new Set<string>() : null;
   const body = def.model.body;
-  const layout = body === 'pistol' || body === 'revolver' || body === 'machine_pistol' ? buildHandgun(wg, def, att) : buildLongGun(wg, def, att);
+  const layout = body === 'pistol' || body === 'revolver' || body === 'machine_pistol' ? buildHandgun(wg, def, att) : buildLongGun(wg, def, att, groups);
 
   // ------------------------------------------------------------------ nodes
   const root = new TransformNode(`weapon:${tag}`, scene);
@@ -171,7 +185,7 @@ export function buildWeaponMesh(
   magNode.parent = root;
   magNode.position.set(layout.magPivot.x, layout.magPivot.y, layout.magPivot.z);
   const magRest = magNode.position.clone();
-  const hasActionGeo = [...wg.batches.values()].some((b) => b.group === 'action' && !b.geo.isEmpty());
+  const hasActionGeo = !!groups?.has('palanca') || [...wg.batches.values()].some((b) => b.group === 'action' && !b.geo.isEmpty());
   const actionNode = new TransformNode(`weapon:${tag}:action`, scene);
   actionNode.parent = root;
   actionNode.position.set(layout.action.pivot.x, layout.action.pivot.y, layout.action.pivot.z);
@@ -202,6 +216,42 @@ export function buildWeaponMesh(
     meshes.push(mesh);
   }
 
+  let boltNode: TransformNode | null = null;
+  let triggerNode: TransformNode | null = null;
+  if (baked && groups) {
+    const { doc, id } = baked;
+    const add = (part: string, names: string[], parent: TransformNode, pivot: { x: number; y: number; z: number }): void => {
+      for (const [kind, data] of bakedGeometry(doc, names, lod, pivot)) {
+        const mesh = bakedMesh(`weapon:${tag}:baked:${part}:${kind}`, scene, data, bakedWeaponMaterial(assets, id, kind, camo));
+        mesh.parent = parent;
+        mesh.metadata = { layer: `baked:${kind}`, group: part };
+        mesh.isPickable = false;
+        if (opts.layerMask !== undefined) mesh.layerMask = opts.layerMask;
+        if (opts.viewmodel) mesh.alwaysSelectAsActiveMesh = true;
+        meshes.push(mesh);
+      }
+    };
+    const child = (name: string, p: { x: number; y: number; z: number }): TransformNode => {
+      const n = new TransformNode(`weapon:${tag}:${name}`, scene);
+      n.parent = root;
+      n.position.set(p.x, p.y, p.z);
+      return n;
+    };
+    const mag = ['cargador', 'base_plus'].filter((g) => groups.has(g));
+    const still = [...groups].filter((g) => !mag.includes(g));
+    add('mag', mag, magNode, layout.magPivot);
+    if (opts.viewmodel) {
+      // first person: bolt, charging handle and trigger move
+      const own = ['cerrojo', 'palanca', 'gatillo'];
+      add('static', still.filter((g) => !own.includes(g)), root, Vector3.ZeroReadOnly);
+      add('action', ['palanca'], actionNode, layout.action.pivot);
+      boltNode = child('bolt', Vector3.ZeroReadOnly);
+      add('bolt', ['cerrojo'], boltNode, Vector3.ZeroReadOnly);
+      triggerNode = child('trigger', TRIGGER_PIN);
+      add('trigger', ['gatillo'], triggerNode, TRIGGER_PIN);
+    } else add('static', still, root, Vector3.ZeroReadOnly);
+  }
+
   // ------------------------------------------------------------------ anchors
   const muzzle = anchorNode(`weapon:${tag}:muzzle`, scene, root, layout.muzzle);
   const eject = anchorNode(`weapon:${tag}:eject`, scene, root, layout.eject);
@@ -211,6 +261,8 @@ export function buildWeaponMesh(
   const magHand = anchorNode(`weapon:${tag}:magHand`, scene, magNode, layout.magHand, layout.magPivot);
   const actionHandParent = hasActionGeo && layout.action.kind !== 'cylinder' ? actionNode : root;
   const actionHand = anchorNode(`weapon:${tag}:actionHand`, scene, actionHandParent, layout.actionHand, actionHandParent === actionNode ? layout.action.pivot : undefined);
+  const mp = layout.magPivot;
+  const releaseHand = anchorNode(`weapon:${tag}:releaseHand`, scene, root, { x: mp.x - 0.066, y: mp.y - 0.034, z: mp.z - 0.11, rx: -1.22, ry: 0.1, rz: 0.1 });
   const butt = anchorNode(`weapon:${tag}:butt`, scene, root, layout.butt);
   const slotAnchors = {} as Record<AttachmentSlot, TransformNode>;
   for (const k of Object.keys(layout.slotAnchors) as AttachmentSlot[]) {
@@ -271,6 +323,7 @@ export function buildWeaponMesh(
     gripL,
     magHand,
     actionHand,
+    releaseHand,
     butt,
     slotAnchors,
     laserBeam,
@@ -285,7 +338,11 @@ export function buildWeaponMesh(
     lod,
     setCamo(c: CamoDef | null): void {
       const m = bodyMaterial(assets, def.model.primaryColor, c);
-      for (const mesh of meshes) if ((mesh.metadata as { layer?: string } | null)?.layer === 'body') mesh.material = m;
+      for (const mesh of meshes) {
+        const layer = (mesh.metadata as { layer?: string } | null)?.layer;
+        if (layer === 'body') mesh.material = m;
+        else if (layer === 'baked:body' && baked) mesh.material = bakedWeaponMaterial(assets, baked.id, 'body', c);
+      }
     },
     setActionT(t: number): void {
       const k = Math.max(0, Math.min(1, t));
@@ -313,6 +370,12 @@ export function buildWeaponMesh(
           Quaternion.RotationYawPitchRollToRef(0, 0, tr * k, q);
           break;
       }
+    },
+    setBoltT(t: number): void {
+      if (boltNode) boltNode.position.z = -BOLT_TRAVEL * Math.max(0, Math.min(1, t));
+    },
+    setTriggerT(t: number): void {
+      if (triggerNode) triggerNode.rotation.x = 0.24 * Math.max(0, Math.min(1, t));
     },
     setMagOffset(x: number, y: number, z: number, rx = 0, rz = 0): void {
       magNode.position.set(magRest.x + x, magRest.y + y, magRest.z + z);

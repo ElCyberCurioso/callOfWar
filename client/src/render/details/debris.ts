@@ -1,13 +1,15 @@
 /** Small litter gathered at the foot of walls: one merged mesh per material (stone, matte, metal). */
+import type { Steps } from '../../core/slices';
 import { Matrix } from '@babylonjs/core/Maths/math.vector';
 import type { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
 import { mulberry32 } from '../../engine/proceduralTextures';
 import { GeoBatch, tr } from '../geo';
 import { vertexColor } from '../props/common';
+import { concreteTint, propShape, propsMaterial, propsModel } from '../props/modules';
 import { staticMesh } from './common';
 import type { DetailContext } from './index';
-import { planDebris, type DebrisPiece } from './placement';
+import { planDebris, planPiles, type DebrisPiece } from './placement';
 import type { DetailTheme } from './themes';
 
 /** Irregular flat-faceted stone (8 triangles) of radius ~0.5, half as tall as wide. */
@@ -54,6 +56,8 @@ function stone(seed: number): VertexData {
   return vd;
 }
 
+/** Longest side of each loose chunk (escombro2, 3 and 4) in metres. */
+const CHUNK_SIZE = [0.3, 0.22, 0.15];
 const STONES = ['#8d877c', '#6f6a62', '#a39a8a', '#57524c'];
 const SAND_STONES = ['#a8906c', '#8c7452', '#bba27c'];
 const WOOD = ['#8a6a45', '#6b5137', '#9c8260', '#55483a'];
@@ -61,7 +65,7 @@ const PAPER = ['#cfc9bb', '#b9ab8a', '#9c8a66', '#d8d6d0'];
 const LEAF = ['#8a6a2e', '#6e5a2c', '#7a4a24', '#62663a'];
 const CAN = ['#9ea3a6', '#8e3b30', '#35607c', '#4d6a44'];
 
-export function buildDebris(ctx: DetailContext, theme: DetailTheme): Mesh[] {
+export function* debrisSteps(ctx: DetailContext, theme: DetailTheme): Steps<Mesh[]> {
   const scale = ctx.gfx.preset === 'medium' ? 0.7 : 1;
   const pieces = planDebris(ctx.map, theme.debris, Math.round(theme.clusters * scale));
   const rock = new GeoBatch(1);
@@ -70,11 +74,29 @@ export function buildDebris(ctx: DetailContext, theme: DetailTheme): Mesh[] {
   const variants = [1, 2, 3, 4, 5].map(stone);
   const sandy = ctx.map.theme.weather === 'dust';
   const col = (list: string[], p: DebrisPiece, mul = 1) => vertexColor(list[Math.floor(p.seed * 997) % list.length] as string, false, mul);
+  // broken concrete modelled in Blender instead of the faceted stones, and heaps of it against the walls
+  const doc = propsModel(ctx.assets, ctx.gfx);
+  const rubble = new GeoBatch(1);
+  const chunks = doc ? (['escombro2', 'escombro3', 'escombro4'] as const).map((n) => propShape(doc, n)) : [];
+  const chunk = (p: DebrisPiece): boolean => {
+    const s = chunks[Math.floor(p.seed * chunks.length)];
+    if (!s) return false;
+    const k = p.size / CHUNK_SIZE[Math.floor(p.seed * chunks.length)]!;
+    rubble.add(s, tr(p.x, p.y + p.size * 0.16, p.z, 0, p.yaw, 0, k, k, k), { color: concreteTint((sandy ? SAND_STONES : STONES)[Math.floor(p.seed * 997) % 3] as string), uvMode: 'keep', uv: 1 });
+    return true;
+  };
+  if (doc)
+    for (const p of planPiles(ctx.map, theme.piles)) {
+      const s = propShape(doc, p.seed < 0.5 ? 'monton1' : 'monton2');
+      const k = 0.85 + ((p.seed * 7) % 1) * 0.25;
+      if (s) rubble.add(s, tr(p.x, p.y, p.z, 0, p.yaw, 0, k, k, k), { color: concreteTint(sandy ? '#a8987c' : '#8f8a80'), uvMode: 'keep', uv: 1 });
+    }
   for (const p of pieces) {
     const { x, y, z, yaw, size, seed } = p;
     const at = (h: number, rx = 0, rz = 0): Matrix => tr(x, y + h, z, rx, yaw, rz);
     switch (p.kind) {
       case 'rock':
+        if (chunk(p)) break;
         rock.add(variants[Math.floor(seed * variants.length)] as VertexData, tr(x, y + size * 0.1, z, 0, yaw, 0, size, size * 0.85, size), { color: col(sandy ? SAND_STONES : STONES, p), uvMode: 'keep' });
         break;
       case 'brick':
@@ -115,7 +137,12 @@ export function buildDebris(ctx: DetailContext, theme: DetailTheme): Mesh[] {
         break;
     }
   }
+  yield;
   const meshes: Mesh[] = [];
+  if (!rubble.isEmpty()) {
+    const mesh = rubble.build('detail:rubble', ctx.scene, propsMaterial(ctx.assets, ctx.scope, ctx.attach), ctx.root, { colors: true });
+    if (mesh) meshes.push(staticMesh(ctx, mesh));
+  }
   const batches = [
     ['stone', rock, 'concrete', 0.95, 0],
     ['matte', matte, 'noise', 0.85, 0],
@@ -123,7 +150,9 @@ export function buildDebris(ctx: DetailContext, theme: DetailTheme): Mesh[] {
   ] as const;
   for (const [name, geo, pattern, roughness, metallic] of batches) {
     if (geo.isEmpty()) continue;
+    yield;
     const mat = ctx.assets.material(`${ctx.scope}:detail:${name}`, { color: '#ffffff', roughness, metallic, pattern, tile: 1, normalStrength: 0.5, vertexColors: true, backFaceCulling: name !== 'matte' }, ctx.scope);
+    yield;
     ctx.attach(mat, null, 'none', 0.7);
     const mesh = geo.build(`detail:${name}`, ctx.scene, mat, ctx.root, { colors: true });
     if (mesh) meshes.push(staticMesh(ctx, mesh));

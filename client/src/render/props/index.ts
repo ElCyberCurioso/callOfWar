@@ -21,6 +21,7 @@ import { drawSignText, makeCanvas } from '../../engine/proceduralTextures';
 import { GeoBatch, tr } from '../geo';
 import { PropCtx, SHADOW_CASTING_MATS, getEmissiveMaterial, getPropMaterial, type PropGenerator, type PropMat, type SignRequest, type SurfaceAttach, type WaterRequest } from './common';
 import * as ind from './industrial';
+import { runAll, type Steps } from '../../core/slices';
 import * as st from './structures';
 import * as inn from './interior';
 
@@ -87,6 +88,20 @@ export function buildProps(
   seed = 7,
   attach?: SurfaceAttach,
 ): BuiltProps {
+  return runAll(propsSteps(scene, props, assets, gfx, scope, parent, seed, attach));
+}
+
+/** The same, a piece per step. */
+export function* propsSteps(
+  scene: Scene,
+  props: readonly MapProp[],
+  assets: AssetManager,
+  gfx: GraphicsSettings,
+  scope: string,
+  parent: Node | null,
+  seed = 7,
+  attach?: SurfaceAttach,
+): Steps<BuiltProps> {
   const ctx = new PropCtx(scene, assets, gfx, scope, seed);
   const unknown = new Set<string>();
   for (const p of props) {
@@ -100,15 +115,21 @@ export function buildProps(
     } catch (e) {
       console.warn(`[props] generator '${kind}' failed`, e);
     }
+    yield;
   }
-  return finalizeProps(ctx, parent, [...unknown], attach);
+  return yield* finalizeSteps(ctx, parent, [...unknown], attach);
 }
 
 /** Turns an accumulated PropCtx into meshes (also used by entity/demo builders). */
 export function finalizeProps(ctx: PropCtx, parent: Node | null, unknownKinds: string[] = [], attach?: SurfaceAttach): BuiltProps {
+  return runAll(finalizeSteps(ctx, parent, unknownKinds, attach));
+}
+
+function* finalizeSteps(ctx: PropCtx, parent: Node | null, unknownKinds: string[], attach?: SurfaceAttach): Steps<BuiltProps> {
   const out: BuiltProps = { meshes: [], glowMeshes: [], casterBatches: [], alphaTestMeshes: [], water: ctx.water, unknownKinds };
   const { scene, assets, gfx, scope } = ctx;
   for (const [key, g] of ctx.batches) {
+    yield;
     const mat = getPropMaterial(assets, scope, key as PropMat, gfx, attach);
     const mesh = g.build(`props:${key}`, scene, mat, parent, { colors: true });
     if (!mesh) continue;
@@ -117,6 +138,7 @@ export function finalizeProps(ctx: PropCtx, parent: Node | null, unknownKinds: s
     if (SHADOW_CASTING_MATS.has(key as PropMat)) out.casterBatches.push(g);
     if (key === 'grate') out.alphaTestMeshes.push(mesh);
   }
+  yield;
   for (const [key, g] of ctx.emissive) {
     const [hex, inten] = key.split('|') as [string, string];
     const mat = getEmissiveMaterial(assets, scope, hex, Number(inten), gfx);

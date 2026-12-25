@@ -107,6 +107,7 @@ export class Rig implements RestFrames {
   /** Rest local positions. */
   readonly restLocal: Vector3[] = [];
   private readonly index = new Map<string, number>();
+  private posed: Skeleton | null = null;
 
   constructor(
     readonly scene: Scene,
@@ -173,7 +174,7 @@ export class Rig implements RestFrames {
    * Builds one skinned mesh per part. `bounds` = conservative AABB in rig-root space covering
    * every pose (skinned bounds are not recomputed per frame).
    */
-  buildSkinned(parts: Iterable<{ key: string; mat: Material; data: SkinData }>, prefix: string, bounds: { min: Vector3; max: Vector3 }): Mesh[] {
+  buildSkinned(parts: Iterable<{ key: string; mat: Material; data: SkinData; bind?: ReadonlyMap<string, Matrix> | null }>, prefix: string, bounds: { min: Vector3; max: Vector3 }): Mesh[] {
     const out: Mesh[] = [];
     for (const p of parts) {
       const d = p.data;
@@ -190,8 +191,8 @@ export class Rig implements RestFrames {
       mesh.setVerticesData(VertexBuffer.MatricesWeightsKind, d.weights, false);
       mesh.material = p.mat;
       mesh.parent = this.root;
-      mesh.skeleton = this.skeleton;
-      mesh.numBoneInfluencers = 2;
+      mesh.skeleton = p.bind ? this.bound(p.bind) : this.skeleton;
+      mesh.numBoneInfluencers = p.bind ? 4 : 2;
       mesh.hasVertexAlpha = false;
       mesh.isPickable = false;
       mesh.setBoundingInfo(new BoundingInfo(bounds.min, bounds.max));
@@ -204,7 +205,27 @@ export class Rig implements RestFrames {
     return out;
   }
 
+  /**
+   * Second skeleton moved by the same nodes, for meshes modelled in another pose (arms apart instead of hanging).
+   * `bind` holds the model-space matrix of each bone in that pose.
+   */
+  private bound(bind: ReadonlyMap<string, Matrix>): Skeleton {
+    if (this.posed) return this.posed;
+    const sk = new Skeleton(`${this.skeleton.name}:bind`, `${this.skeleton.id}:bind`, this.scene);
+    const bones: Bone[] = [];
+    this.skeleton.bones.forEach((b, i) => {
+      const up = b.getParent();
+      const at = (x: Bone): Matrix => bind.get(x.name) ?? x.getAbsoluteInverseBindMatrix().clone().invert();
+      const local = up ? at(b).multiply(Matrix.Invert(at(up))) : at(b).clone();
+      const bone = new Bone(b.name, sk, up ? (bones[this.skeleton.bones.indexOf(up)] as Bone) : null, local.clone(), local.clone(), local);
+      bone.linkTransformNode(this.nodes[i] as TransformNode);
+      bones.push(bone);
+    });
+    return (this.posed = sk);
+  }
+
   dispose(): void {
+    this.posed?.dispose();
     this.skeleton.dispose();
     for (const n of this.nodes) if (!n.isDisposed()) n.dispose(true, false);
   }

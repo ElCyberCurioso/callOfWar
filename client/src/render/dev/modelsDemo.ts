@@ -227,7 +227,16 @@ function weaponsMode(ge: GameEngine): DemoMode {
     if (i >= 0) {
       wsel.value = String(i);
       wsel.onchange?.(new Event('change'));
+      for (const a of fixedAtts) sel.atts[a.slot] = a.id;
+      sel.camo = fixedCamo?.id ?? '';
+      if (params.get('lod') === '1') sel.lod = 1;
+      rebuildSel();
     }
+    if (!params.has('proc'))
+      void assets.loadModels(['rifle']).then(() => {
+        rebuildSel();
+        document.title = 'modelos listos';
+      });
   } else {
     cam.target = new Vector3(0, -0.1, 0);
     cam.radius = 4.6;
@@ -250,6 +259,10 @@ function weaponsMode(ge: GameEngine): DemoMode {
 }
 
 // ====================================================================== shared helpers
+
+/** `&att=id,id` and `&camo=id`: fixed attachments and camo for the captures. */
+const fixedAtts = (params.get('att') ?? '').split(',').flatMap((id) => ATTACHMENT_BY_ID[id] ?? []);
+const fixedCamo = CAMO_BY_ID[params.get('camo') ?? ''] ?? null;
 
 function loadoutFor(def: WeaponDef, seed: number): AttachmentDef[] {
   const atts: AttachmentDef[] = [];
@@ -326,6 +339,11 @@ function avatarsMode(ge: GameEngine): DemoMode {
     };
     avatars.push({ av, st, x, boxes: buildBoxes(), anim: 'idle' });
   });
+  if (!params.has('proc'))
+    void assets.loadModels(['soldier', 'rifle']).then(() => {
+      avatars.forEach((a, i) => a.av.setCosmetics({ ...DEFAULT_COSMETICS, operator: OPERATORS[i]!.id }, OPERATORS[i]!));
+      document.title = 'modelos listos';
+    });
 
   el('h2', { textContent: 'Animación' });
   const asel = el('select');
@@ -546,11 +564,18 @@ function viewmodelMode(ge: GameEngine): DemoMode {
   if (pick.s < 0) pick.s = 13;
   const specOf = (i: number, withAtts: boolean): ViewModelWeapon => {
     const def = WEAPONS[i] as WeaponDef;
-    return { def, attachments: withAtts ? loadoutFor(def, pick.seed) : [], camo: pick.camo ? (CAMO_BY_ID[pick.camo] ?? null) : null };
+    return { def, attachments: withAtts ? loadoutFor(def, pick.seed) : fixedAtts.filter((a) => def.allowedAttachments.includes(a.id)), camo: pick.camo ? (CAMO_BY_ID[pick.camo] ?? null) : fixedCamo };
   };
   let withAtts = params.get('atts') === '1';
   const applyWeapons = (): void => vm.setWeapons(specOf(pick.p, withAtts), specOf(pick.s, withAtts));
   applyWeapons();
+  if (!params.has('proc'))
+    void assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim']).then(() => {
+      vm.setSleeves(OPERATORS[0]!.uniform, OPERATORS[0]!.accent);
+      vm.setWeapons(null, null); // same weapons: rebuild them with the model
+      applyWeapons();
+      document.title = 'modelos listos';
+    });
 
   // muzzle flash (dev only) + world tracer to validate FOV-corrected muzzle positions
   const flashMat = assets.effectMaterial('dev:flash', assets.sprite('flare', 64), new Color3(1, 0.72, 0.4), { additive: true });

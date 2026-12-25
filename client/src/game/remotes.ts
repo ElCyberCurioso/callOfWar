@@ -13,6 +13,7 @@ import type { OperatorDef } from '@zf/shared/types/content';
 import { PF } from '@zf/shared/types/game';
 import type { Vec3 } from '@zf/shared/types/math';
 import type { AssetManager } from '../engine/assets';
+import type { Steps } from '../core/slices';
 import { PlayerAvatar, prepareSoldier, type AvatarState } from '../render/avatar';
 import type { Gait } from '../audio/synth/gear';
 import type { Relation } from '../render/entities';
@@ -107,6 +108,15 @@ export class RemotePlayers {
     if (r.relation !== rel) { r.relation = rel; r.avatar.setRelation(rel); }
     if (r.weaponId !== weaponId && weaponId) this.setWeapon(r, weaponId);
     return r;
+  }
+
+  /** Crea los jugadores de la plantilla, uno por paso: si no, se crean todos en el primer fotograma de la partida. */
+  *createSteps(you: number): Steps<void> {
+    for (const re of [...this.roster.values()]) {
+      if (re.id === you) continue;
+      this.ensure(re.id, re.team, re.primary.weaponId);
+      yield;
+    }
   }
 
   private setWeapon(r: Remote, weaponId: string): void {

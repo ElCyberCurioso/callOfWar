@@ -199,12 +199,17 @@ export class MenuScene {
       this.ge.setFrameCallback((dt) => this.update(dt));
       this.ownsLoop = true;
     }
-    this.ready = this.assets.loadScans(['concreteFloor', 'panel', 'metal', ...CLOTH_SCANS], 2500).then(() => {
+    const soldier = this.assets.loadModels(['soldier', 'rifle']);
+    // on a slow connection the menu starts with the procedural soldier and swaps it when the model arrives
+    const soon = Promise.race([soldier, new Promise((r) => setTimeout(r, 3500))]);
+    this.ready = Promise.all([this.assets.loadScans(['concreteFloor', 'panel', 'metal', ...CLOTH_SCANS], 2500), soon]).then(() => {
       if (this.disposed) return;
       this.built = true;
       this.buildHangar();
+      const early = !this.assets.model('soldier');
       this.rebuildAvatar();
       this.rebuildDisplay();
+      if (early) void soldier.then(() => { if (!this.disposed && this.assets.model('soldier')) this.rebuildAvatar(); });
     });
   }
 

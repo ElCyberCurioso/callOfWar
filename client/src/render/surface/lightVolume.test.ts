@@ -1,3 +1,4 @@
+import { runAll } from '../../core/slices';
 import { describe, expect, it } from 'vitest';
 import { MAP_INFOS, loadMap } from '@zf/shared/maps/index';
 import { bakeLightVolume, sampleVolume, type VolumeBox, type VolumeInput } from './lightVolume';
@@ -55,8 +56,8 @@ describe('bakeLightVolume', () => {
   it('todos los mapas: hay luz en cada aparición y se calcula una sola vez', async () => {
     for (const m of MAP_INFOS) {
       const map = await loadMap(m.id);
-      const v = lightVolumeOf(map);
-      expect(lightVolumeOf(map)).toBe(v);
+      const v = runAll(lightVolumeOf(map));
+      expect(runAll(lightVolumeOf(map))).toBe(v);
       let max = 0;
       for (const s of map.spawns) max = Math.max(max, at(v, s.pos.x, s.pos.y + 1.6, s.pos.z).light);
       expect(max, m.id).toBeGreaterThan(0.03);

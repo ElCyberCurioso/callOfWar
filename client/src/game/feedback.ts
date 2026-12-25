@@ -26,6 +26,7 @@ import { angleDelta } from './interpolation';
 import { landVolume } from './moveSounds';
 import { isBigGun, weaponDef, weaponName } from '../weapons/weaponInfo';
 import type { GameScreen } from './GameScreen';
+import type { FpCue } from '../render/fpClips';
 import { hasRoof } from '../audio/acoustics';
 import { impactKey, type SoundKey } from '../audio/soundKeys';
 
@@ -131,6 +132,11 @@ export class Feedback {
 
   // ===================================================================== predicho (paso local)
 
+  /** Marks of the first-person reload clip. */
+  reloadCue(cue: FpCue): void {
+    this.play2D(cue === 'magOut' ? 'reload_mag_out' : cue === 'magIn' ? 'reload_mag_in' : 'reload_bolt_release', cue === 'bolt' ? 0.85 : 0.9);
+  }
+
   onLocalStep(res: StepResult): void {
     const g = this.g;
     const lo = g.lo;
@@ -140,9 +146,11 @@ export class Feedback {
     if (w.shots.length > 0 && lo) {
       for (let i = 0; i < w.shots.length; i++) this.localShot(w.shots[i] as (typeof w.shots)[number]);
     }
-    if (w.reloadStart) this.play2D('reload_mag_out', 0.9);
-    if (w.reloadCommit) this.play2D(lo?.defs[g.predictor.weapon.active].class === 'shotgun' ? 'reload_shell_insert' : 'reload_mag_in', 0.9);
-    if (w.reloadDone && g.predictor.weapon.reloadEmpty) this.play2D('reload_chamber', 0.8);
+    // rifles with reload clips sound when the hand does it (reloadCue)
+    const cued = g.vm?.reloadCues === true;
+    if (w.reloadStart && !cued) this.play2D('reload_mag_out', 0.9);
+    if (w.reloadCommit && !cued) this.play2D(lo?.defs[g.predictor.weapon.active].class === 'shotgun' ? 'reload_shell_insert' : 'reload_mag_in', 0.9);
+    if (w.reloadDone && !cued && g.predictor.weapon.reloadEmpty) this.play2D('reload_chamber', 0.8);
     if (w.switchStart) this.play2D('weapon_switch', 0.7);
     if (w.dryFire) this.play2D('dry_fire', 0.8);
     if (w.meleeSwing) { this.meleeTotal = Math.max(1, g.predictor.weapon.meleeLeftMs); this.play2D('melee_swoosh', 0.9); }

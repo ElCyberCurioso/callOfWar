@@ -18,6 +18,8 @@ test('al morir se ve la killcam del asesino y Espacio la omite', async ({ page }
   test.setTimeout(150_000);
   // Límite alto: la partida no puede acabar antes de la primera muerte del jugador.
   const killcam = (await ffaWithExperts(page, 'Diana', 200)).locator('.replay:not(.best)');
+  // Con el equipo cargado pueden eliminarlo mientras arranca la partida: esa repetición ya va empezada.
+  await expect(killcam).toBeHidden({ timeout: 15_000 });
   // Recorre el mapa hasta que lo eliminan: quieto en un rincón puede no encontrarlo nadie. Sin clics: omiten la killcam.
   await page.keyboard.down('KeyW');
   await expect(async () => {

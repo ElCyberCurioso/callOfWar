@@ -5,6 +5,7 @@ import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
 import { decalAtlas } from './atlas';
 import { rgbaTexture, staticMesh } from './common';
+import { moduleOf, propsModel } from '../props/modules';
 import type { DetailContext } from './index';
 import { CELL, facePoint, planDecals, type Decal } from './placement';
 
@@ -49,7 +50,7 @@ export function decalGeometry(decals: readonly Decal[]): VertexData {
 
 export function buildDecals(ctx: DetailContext): Mesh | null {
   const cap = ctx.gfx.preset === 'low' ? 450 : ctx.gfx.preset === 'medium' ? 700 : 950;
-  const decals = planDecals(ctx.map, cap);
+  const decals = planDecals(ctx.map, cap, propsModel(ctx.assets, ctx.gfx) ? (b) => moduleOf(ctx.map, b) !== null : undefined);
   if (!decals.length) return null;
   const atlas = decalAtlas();
   const mat = new PBRMaterial(`${ctx.scope}:detail:decals`, ctx.scene);

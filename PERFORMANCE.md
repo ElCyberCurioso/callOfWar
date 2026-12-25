@@ -115,6 +115,42 @@ El +12 % en medio anotado antes se midió con otros procesos en marcha y no se r
   1,5 s), y así verlos por primera vez cuesta 3–9 ms en lugar de 60–470 ms.
 - No medido en gráficas integradas ni en equipos de gama media o baja.
 
+### 1.5b Modelos de Blender (2026-12-24)
+
+Mismo equipo y mismo código, bloqueando o no la descarga de `models/` (`zfCheck.perf` en `client/dev/check.html`, 1920×1080, 180 frames con la
+GPU sincronizada, arma y 6 soldados a la vista). Media por frame y llamadas de dibujo:
+
+| Mapa y preset | Geometría procedural | Modelos de Blender |
+|---|---|---|
+| foundry low | 4,41 ms · 142 | 4,37 ms · 124 |
+| foundry medium | 6,11 ms · 253 | 6,40 ms · 220 |
+| foundry high | 6,78 ms · 253 | 6,67 ms · 220 |
+| mirage high | 5,72 ms · 243 | 5,75 ms · 209 |
+| terminal09 high | 7,26 ms · 245 | 6,85 ms · 211 |
+
+Descarga: 7,7 MB más (cinco GLB, 3,0 MB; el resto, texturas WebP). Arranque de una partida: unos 0,45 s más de trabajo repartido (medido antes de
+los cambios de §1.5c). No medido en gráficas integradas ni con 16 jugadores.
+
+### 1.5c Bloqueos al empezar una partida (2026-12-25)
+
+Compilación de producción sin minificar, entrenamiento por defecto, 1280×720, mismo equipo (16 hilos). Tareas largas del navegador (> 50 ms) desde
+el clic en «Comenzar entrenamiento». «En frío» es un perfil de navegador nuevo, sin shaders guardados; «en caliente», las partidas siguientes.
+
+| | Antes | Ahora |
+|---|---|---|
+| Bloqueo más largo mientras carga | 1,67–1,76 s | 0,16–0,18 s |
+| Bloqueo más largo ya jugando | 0,65–1,03 s | 0,08–0,13 s |
+| Suma de bloqueos ya jugando | 0,94–1,56 s | 0,08–0,13 s |
+| Del clic a jugar, foundry en caliente | 3,46 s | 4,1 s |
+| Del clic a jugar, foundry en frío | 3,42–3,48 s | 5,2–5,3 s |
+| Del clic a jugar, mirage en frío | 3,43–3,44 s | 4,9–5,1 s |
+| Todos los shaders compilados, en frío (foundry y mirage) | 5,8–6,2 s | 5,6–6,0 s |
+
+Dos o tres medidas por caso. Antes se quitaba «Cargando» con los shaders sin preparar: el trabajo ocurría igual, con el jugador ya en la partida.
+En frío la espera añadida (1,5–1,8 s) supera en unos 0,5 s a los bloqueos quitados: es lo que tarda la gráfica en compilar, y pedirlo antes no lo
+acorta (probado). Queda algún bloqueo suelto de unos 0,1 s al sintetizar un sonido por primera vez. Si la compilación pasa de 4 s, la partida
+empieza igualmente y lo que falte aparece después.
+
 ### 1.6 Pruebas automáticas
 
 Recuentos y último resultado en [PROGRESS.md](PROGRESS.md).
@@ -126,6 +162,7 @@ Recuentos y último resultado en [PROGRESS.md](PROGRESS.md).
 | Render | Fusión de cajas y props por material (una malla por firma de material); congelado de materiales y matrices tras 30 frames; proxy de sombras único; luces de mapa limitadas por preset; resolución dinámica y presets (`verylow`..`ultra`) |
 | Render | Instancias finas (thin instances) para efectos (11 sistemas de billboards, 1 draw call solo mientras están activos) y para entidades; pooling de casquillos, marcas de bala, luces y ondas; sin asignaciones por frame |
 | Render | LOD de armas y avatares (nivel 1 sin cristal/retícula, 4–6 draw calls por arma) |
+| Carga | Mapa, soldados y objetos construidos por trozos (`core/slices.ts`); shaders de lo visible compilados antes de mostrar la partida y el resto en segundo plano (`engine/warmScene.ts`); materiales que solo se crean si se usan |
 | Carga | Mapas con `import()` dinámico (`loadMap(id)`): solo se descarga el mapa usado; cache de materiales/texturas por ámbito y liberación al cambiar de mapa |
 | Red | Snapshots delta con cuantización (1 cm, 1e-3 rad), solo campos cambiados; gestión de interés (un enemigo solo se envía si es visible, cercano, recién visto o revelado legítimamente); marcador ≤ 1 Hz y solo si cambia; contrapresión (se omiten snapshots si el búfer supera 256 KiB, sin desincronizar) |
 | Servidor | El bucle de tick solo corre durante partidas; lobby inactivo compatible con hibernación de WebSocket (estado serializado en SQLite del DO); sala vacía expira a los 5 min; D1 solo se escribe en un único `batch` al final de la partida; los bots comparten el mapa y su grafo de navegación en caché |

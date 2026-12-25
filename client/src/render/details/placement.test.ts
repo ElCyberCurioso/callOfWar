@@ -14,6 +14,7 @@ import {
   nearKeepOut,
   planDebris,
   planDecals,
+  planPiles,
   planPlants,
   solidBoxes,
   visibleBoxes,
@@ -24,6 +25,18 @@ const MAPS = [foundry, mirage, whiteout, terminal09, blackcurrent, skyline, rang
 
 describe.each(MAPS.map((m) => [m.id, m] as const))('dressing of %s', (id, map) => {
   const theme = themeOf(id);
+
+  it('puts rubble heaps on free floor against masonry, away from spawns and objectives', () => {
+    const piles = planPiles(map, theme.piles);
+    if (theme.piles) expect(piles.length).toBeGreaterThan(theme.piles / 2);
+    expect(piles).toEqual(planPiles(map, theme.piles));
+    const index = solidBoxes(map);
+    for (const p of piles) {
+      expect(nearKeepOut(map, p.x, p.y, p.z, 2.5, 3)).toBe(false);
+      const [x, z] = [p.x + Math.sin(p.yaw) * 0.4, p.z + Math.cos(p.yaw) * 0.4];
+      expect(Math.abs(index.floorAt(x, z, p.y + 0.05) - p.y)).toBeLessThan(0.03);
+    }
+  });
 
   it('keeps every decal inside its face and out of other boxes', () => {
     const decals = planDecals(map, 950);

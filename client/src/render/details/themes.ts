@@ -13,6 +13,8 @@ export interface Plume {
 export interface DetailTheme {
   debris: Partial<Record<DebrisKind, number>>;
   clusters: number;
+  /** Heaps of rubble against the walls. */
+  piles: number;
   plants: PlantMix | null;
   /** Multiplier of the plant colours. */
   plantTint: string;
@@ -28,6 +30,7 @@ export interface DetailTheme {
 const BASE: DetailTheme = {
   debris: { rock: 5, paper: 1, can: 1 },
   clusters: 60,
+  piles: 0,
   plants: null,
   plantTint: '#ffffff',
   motes: [0.2, 0.3],
@@ -46,6 +49,7 @@ const THEMES: Record<string, Partial<DetailTheme>> = {
   foundry: {
     debris: { rock: 5, brick: 3, plank: 1.2, can: 1, cable: 0.4, scrap: 3, paper: 0.8 },
     clusters: 120,
+    piles: 9,
     plants: { species: [GRASS, GRASS, WEED, STALKS], wall: 60, open: 35, on: ['asphalt', 'concrete'], height: [0.1, 0.34] },
     plantTint: '#c9b489',
     motes: [0.22, 0.4],
@@ -59,6 +63,7 @@ const THEMES: Record<string, Partial<DetailTheme>> = {
   mirage: {
     debris: { rock: 7, brick: 1.5, plank: 1.2, can: 0.8, scrap: 1.2 },
     clusters: 130,
+    piles: 14,
     plants: { species: [GRASS, SHRUB, SHRUB, STALKS], wall: 100, open: 150, on: ['sand', 'dirt'], height: [0.12, 0.45] },
     plantTint: '#d8bf8c',
     motes: [0.28, 0.35],

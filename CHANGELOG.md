@@ -5,12 +5,17 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 ## [0.1.0] — Sin publicar (en desarrollo, 2026-12-22)
 
 ### Añadido
+- **Modelos y animaciones de Blender** ([docs/BLENDER.md](docs/BLENDER.md)): soldado con esqueleto, IK y ciclos de movimiento; fusil AX-14 por
+  piezas; brazos en primera persona; respiración, disparo y recargas (el cargador cae por su peso, el cierre queda atrás y se suelta de un
+  manotazo) con el sonido en el instante de cada gesto; muros, barreras, cajas, sacos y escombros. Las colisiones no cambian.
 - **Acabado realista** ([docs/VISUALS.md](docs/VISUALS.md)): 16 texturas escaneadas CC0, luz indirecta calculada al cargar, exposición
   automática, gradación de «cámara de combate» (ajuste nuevo), desenfoque leve al apuntar, sombras de contacto en ultra; suciedad, desgaste,
   calcomanías, escombros, vegetación con viento, humo y polvo; armas, soldados y brazos rehechos.
 - **Sonido realista** ([client/src/audio](client/src/audio/README.md)): disparos por capas con variación en cada tiro, cola distinta en interior y
   exterior, y fundido con el disparo lejano; vainas según el suelo, roce del equipo según el ritmo, tela al apuntar, recarga y rebotes rehechos;
   grava como superficie; oclusión gradual, reverberación según el lugar, ambiente que cambia bajo techo. La síntesis va en otro hilo.
+- **Tirones al empezar una partida**: el mapa se construye por trozos, no se generan texturas que ya no se usan, y los soldados y los shaders de lo que
+  se ve se preparan antes de quitar «Cargando» ([PERFORMANCE.md](PERFORMANCE.md) §1.5c).
 - **`npm test`**: la prueba de red en tiempo real se ejecuta sola, al final; competía por la CPU con las demás y fallaba en GitHub Actions.
 - **Minimapa**: giraba al revés; mirando al este o al oeste, avanzar movía al jugador hacia atrás. Las letras de los objetivos salen siempre derechas.
 - **Equipos sin GPU**: en el primer arranque la calidad se elige según el equipo (`verylow` si WebGL lo dibuja la CPU, `low` con 4 núcleos

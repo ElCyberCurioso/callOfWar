@@ -6,6 +6,7 @@
  *
  * Rays march through a 0.5 m grid of the opaque boxes; light at each surface cell is computed once and cached.
  */
+import { runAll, type Steps } from '../../core/slices';
 type RGB = readonly [number, number, number];
 
 export interface VolumeBox {
@@ -109,6 +110,11 @@ function directions(n: number): Float32Array {
 }
 
 export function bakeLightVolume(inp: VolumeInput): LightVolume {
+  return runAll(lightVolumeSteps(inp));
+}
+
+/** The same, a slab of probes per step. */
+export function* lightVolumeSteps(inp: VolumeInput): Steps<LightVolume> {
   // nothing above the highest box of the playable area matters: rays leave the grid there
   let top = inp.bounds.min.y + 2;
   for (const b of inp.boxes) if (b.max.x > inp.bounds.min.x && b.min.x < inp.bounds.max.x && b.max.z > inp.bounds.min.z && b.min.z < inp.bounds.max.z) top = Math.max(top, Math.min(b.max.y, inp.bounds.max.y));
@@ -196,7 +202,8 @@ export function bakeLightVolume(inp: VolumeInput): LightVolume {
   for (let i = 0; i < RAYS; i++) skyCol.push(inp.sky(dirs[i * 3]!, Math.max(0, dirs[i * 3 + 1]!), dirs[i * 3 + 2]!));
   let up = 0;
   for (let i = 0; i < RAYS; i++) if (dirs[i * 3 + 1]! > 0) up++;
-  for (let z = 0, i = 0; z < p.nz; z++)
+  for (let z = 0, i = 0; z < p.nz; z++) {
+    yield;
     for (let y = 0; y < p.ny; y++)
       for (let x = 0; x < p.nx; x++, i++) {
         const gx = Math.min(nx - 0.01, (x + 0.5) / MARCH);
@@ -242,6 +249,7 @@ export function bakeLightVolume(inp: VolumeInput): LightVolume {
         E[i * 4 + 2] = b / RAYS;
         E[i * 4 + 3] = sky / up;
       }
+  }
 
   // --- probes inside walls take the mean of their valid neighbours, so filtering does not darken surfaces
   for (let pass = 0; pass < 2; pass++) {

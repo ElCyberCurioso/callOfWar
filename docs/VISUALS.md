@@ -78,9 +78,28 @@ La piel usa la translucidez de Babylon (intensidad 0,22, tinte 0,85 · 0,28 · 0
 aproximación barata, no dispersión real en pantalla. Las telas más oscuras no bajan de 0,07 de albedo lineal **a propósito**: con negro
 real los enemigos desaparecían en los mapas de noche.
 
+### Modelos de Blender (`tools/blender/`, `client/public/models/`)
+
+Soldado, fusil AX-14, brazos en primera persona y módulos del mapa: modelados, con materiales procedurales y horneados a un atlas
+de 2048 px por modelo (color, normal, AO/rugosidad/metal). Proceso y comandos: [BLENDER.md](BLENDER.md). El preset `verylow`, o un
+modelo que no se descargue, usa la geometría procedural de antes.
+
+| Material (Principled BSDF) | Metallic | Roughness | Cómo se rompe la uniformidad |
+|---|---|---|---|
+| Acero pavonado / anodizado | 1 / 0,92 | 0,33 / 0,42 | arista gastada (normal frente al nodo Bevel) × AO × ruido; arañazos |
+| Polímero / empuñadura | 0 | 0,70 / 0,76 | granulado fino; Voronoi en la empuñadura |
+| Hormigón | 0 | 0,80–0,94 | chorretones, poros (Voronoi), árido a la vista donde está roto |
+| Madera / madera pintada | 0 | 0,80–0,92 | veta propia de cada tabla, grietas, pintura saltada en los cantos |
+| Yute | 0 | 0,88–0,98 | trama, manchas, suciedad entre sacos |
+| Redondos oxidados | 0,15 | 0,78–0,98 | dos óxidos mezclados con ruido |
+
+El hormigón se hornea neutro y cada mapa lo tiñe con su `albedo`. Estos mapas normales sí llevan `invertNormalMapX`: la geometría es la
+imagen especular de la del glTF y no hay parallax.
+
 ### Suciedad, vegetación y aire (`client/src/render/details/`)
 
-Calcomanías con normal propia (grietas, óxido, aceite, filtraciones, desconchones), escombros de menos de 12 cm, plantas que se mueven
+Calcomanías con normal propia (grietas, óxido, aceite, filtraciones, desconchones), escombros de menos de 12 cm, montones de hormigón
+roto de menos de 30 cm al pie de los muros (FOUNDRY y MIRAGE), plantas que se mueven
 con el viento, columnas de humo lejanas, vapor, neblina y polvo en suspensión. Todo es visual: ni bloquea ni oculta jugadores.
 
 ## 2. Luz, niebla y cámara
@@ -143,5 +162,6 @@ La oclusión en rincones sale del volumen de luz, así que existe desde `low` au
 
 - Las siluetas de los edificios siguen siendo cajas: el parallax da profundidad dentro de la superficie, no en el borde.
 - Un solo rebote y luz estática: las explosiones y los destellos no rebotan.
+- Solo el AX-14 está modelado en Blender; las otras 17 armas siguen siendo procedurales.
 - El arma no recibe la gradación ni el grano.
 - De lejos, las plantas se ven planas.

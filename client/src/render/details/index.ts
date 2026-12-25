@@ -9,9 +9,10 @@ import type { MapDef } from '@zf/shared/types/map';
 import type { AssetManager } from '../../engine/assets';
 import type { GraphicsSettings } from '../../engine/graphicsSettings';
 import type { SurfaceAttach } from '../props/common';
+import type { Steps } from '../../core/slices';
 import { buildAir, type Air } from './air';
-import { prewarmDecalAtlas } from './atlas';
-import { buildDebris } from './debris';
+import { decalAtlasSteps, prewarmDecalAtlas } from './atlas';
+import { debrisSteps } from './debris';
 import { buildDecals } from './decals';
 import { themeOf } from './themes';
 import { buildVegetation, type Wind } from './vegetation';
@@ -40,21 +41,26 @@ export interface MapDetails {
 
 prewarmDecalAtlas();
 
-/** Null when the preset is too low for it. */
-export function buildMapDetails(ctx: DetailContext): MapDetails | null {
+/** Builds the dressing, a piece per step. Null when the preset is too low for it. */
+export function* mapDetailsSteps(ctx: DetailContext): Steps<MapDetails | null> {
   const { gfx } = ctx;
   if (gfx.preset === 'verylow') return null;
   const theme = themeOf(ctx.map.id);
   const full = gfx.preset !== 'low';
   const meshes: Mesh[] = [];
-  const decals = full || gfx.decals ? buildDecals(ctx) : null;
+  const wantDecals = full || gfx.decals;
+  if (wantDecals) yield* decalAtlasSteps();
+  const decals = wantDecals ? buildDecals(ctx) : null;
   if (decals) meshes.push(decals);
   const wind: Wind = { time: 0, strength: gfx.reduceMotion ? 0.2 : 1 };
   let air: Air | null = null;
+  yield;
   if (full) {
-    meshes.push(...buildDebris(ctx, theme));
+    meshes.push(...(yield* debrisSteps(ctx, theme)));
+    yield;
     const plants = buildVegetation(ctx, theme, wind);
     if (plants) meshes.push(plants);
+    yield;
     if (gfx.weather) air = buildAir(ctx, theme);
     if (air) meshes.push(...air.meshes);
   }

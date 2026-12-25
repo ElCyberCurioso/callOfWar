@@ -43,11 +43,13 @@ import { DEFAULT_TILE_METERS, generateSurface, heightToNormalCanvas, type Surfac
 import { GeoBatch } from './geo';
 import { SkyGradient, createSky, resolveSunDirection, type SkyHandle } from './sky';
 import { addClusteredLight, addGlowMesh, getLightCluster, getSceneGlowLayer, setGroundSampler, setSceneGlowLayer, setSceneShadowGenerator } from './sceneRegistry';
-import { buildProps, type BuiltProps, type WaterRequest } from './props/index';
+import { runAll, type Steps } from '../core/slices';
+import { propsSteps, type BuiltProps, type WaterRequest } from './props/index';
+import { mapModules, propsMaterial, propsModel } from './props/modules';
 import { PROP_MATERIALS, liftAlbedo, vertexColor, type SurfaceAttach } from './props/common';
-import { bakeLightVolume, sampleVolume, type LightVolume, type ProbeSample, type VolumeBox } from './surface/lightVolume';
+import { lightVolumeSteps, sampleVolume, type LightVolume, type ProbeSample, type VolumeBox } from './surface/lightVolume';
 import { SurfacePlugin, SurfaceShared, type Cover } from './surface/surfacePlugin';
-import { buildMapDetails, type MapDetails } from './details/index';
+import { mapDetailsSteps, type MapDetails } from './details/index';
 import { adapt, targetExposure } from './exposure';
 import { buildMinimap, type MinimapData } from './minimap';
 import { WeatherSystem } from './weather';
@@ -157,7 +159,7 @@ const LOOSE: ReadonlySet<string> = new Set(['snow', 'sand', 'dirt', 'asphalt', '
 const volumes = new Map<string, LightVolume>();
 
 /** Light volume of a map (computed once per map and kept: it only depends on the map definition). */
-export function lightVolumeOf(map: MapDef): LightVolume {
+export function* lightVolumeOf(map: MapDef): Steps<LightVolume> {
   const hit = volumes.get(map.id);
   if (hit) return hit;
   const theme = map.theme;
@@ -195,7 +197,7 @@ export function lightVolumeOf(map: MapDef): LightVolume {
     });
   }
   const amb = hexColor(theme.ambientColor);
-  const vol = bakeLightVolume({
+  const vol = yield* lightVolumeSteps({
     boxes,
     bounds: map.bounds,
     sky: (x, y, z) => {
@@ -343,16 +345,16 @@ interface WaterRt {
 
 class MapVisualImpl implements MapVisual {
   readonly root: TransformNode;
-  readonly minimap: MinimapData;
-  readonly stats: MapVisualStats;
+  minimap!: MinimapData;
+  stats!: MapVisualStats;
   private readonly scope: string;
   private gfx: GraphicsSettings;
   private cheap: boolean;
   private sky: SkyHandle | null = null;
-  private hemi: HemisphericLight;
-  private sun: DirectionalLight;
-  private actors: HemisphericLight;
-  private readonly mood: MapMood;
+  private hemi!: HemisphericLight;
+  private sun!: DirectionalLight;
+  private actors!: HemisphericLight;
+  private mood!: MapMood;
   private readonly prevContrast: number;
   private shadowGen: ShadowGenerator | null = null;
   private glow: GlowLayer | null = null;
@@ -365,7 +367,7 @@ class MapVisualImpl implements MapVisual {
   private lights: MapLightRt[] = [];
   private weather: WeatherSystem | null = null;
   private weatherEnabled = true;
-  private readonly grid: MapGrid;
+  private grid!: MapGrid;
   private freezeIn = 30;
   private frozen = false;
   private glowHooked: GlowLayer | null = null;
@@ -390,6 +392,13 @@ class MapVisualImpl implements MapVisual {
     this.scope = `map:${map.id}`;
     this.root = new TransformNode(`map:${map.id}`, scene);
     this.prevEnv = scene.environmentTexture;
+    this.prevContrast = scene.imageProcessingConfiguration.contrast;
+    this.prevExposure = scene.imageProcessingConfiguration.exposure;
+  }
+
+  /** Builds everything, a piece per step. Must run to the end before anything else is called. */
+  *build(): Steps<void> {
+    const { scene, map, assets, gfx } = this;
     const theme = map.theme;
 
     // --- sky + environment
@@ -404,15 +413,15 @@ class MapVisualImpl implements MapVisual {
     this.hemi.groundColor = mood.hemiGround;
     this.hemi.specular = Color3.Black();
     this.hemi.intensity = mood.hemiIntensity;
-    this.setupSurface();
+    yield;
+    yield* this.setupSurface();
+    yield;
     this.actors = new HemisphericLight('map-actors', new Vector3(0, 1, 0), scene);
     this.actors.diffuse = mood.actorSky;
     this.actors.groundColor = mood.actorGround;
     this.actors.specular = Color3.Black();
     this.actors.intensity = mood.actorIntensity;
     this.actors.includeOnlyWithLayerMask = ACTOR_LAYER;
-    this.prevContrast = scene.imageProcessingConfiguration.contrast;
-    this.prevExposure = scene.imageProcessingConfiguration.exposure;
     this.applyLook();
     scene.imageProcessingConfiguration.contrast = mood.contrast;
     if (this.surface) scene.imageProcessingConfiguration.exposure = 1.001;
@@ -436,16 +445,19 @@ class MapVisualImpl implements MapVisual {
     // --- static geometry
     this.grid = new MapGrid(map.boxes, map);
     setGroundSampler(scene, (x, z, fromY) => this.grid.ground(x, z, fromY));
-    const built = this.buildStatic();
+    yield;
+    const built = yield* this.buildStatic();
 
     // --- point lights, shadows, glow
     this.buildMapLights();
     this.applyShadows();
     this.applyGlow();
+    yield;
 
     // --- weather
     this.weather = new WeatherSystem(scene, theme.weather, assets, gfx, (x, z) => this.grid.coverAt(x, z));
 
+    yield;
     // --- minimap
     this.minimap = buildMinimap(map);
 
@@ -485,12 +497,12 @@ class MapVisualImpl implements MapVisual {
   // ------------------------------------------------------------------ static geometry
 
   /** Light volume and shared textures of the surface plugin (WebGL2 and PBR only). */
-  private setupSurface(): void {
+  private *setupSurface(): Steps<void> {
     this.surface?.dispose();
     this.surface = null;
     if (!this.cheap && (this.scene.getEngine() as { webGLVersion?: number }).webGLVersion !== 1) {
       const { weather, night } = this.map.theme;
-      this.surface = new SurfaceShared(this.scene, lightVolumeOf(this.map), { cover: COVER_OF[weather], ambientFloor: night ? 0.18 : 0.2, ambientScale: 2.2 });
+      this.surface = new SurfaceShared(this.scene, yield* lightVolumeOf(this.map), { cover: COVER_OF[weather], ambientFloor: night ? 0.18 : 0.2, ambientScale: 2.2 });
     }
     // the volume lights the static geometry; the flat light stays for actors and effects
     this.hemi.includeOnlyWithLayerMask = this.surface ? ACTOR_LAYER : 0;
@@ -502,7 +514,7 @@ class MapVisualImpl implements MapVisual {
     new SurfacePlugin(mat, this.surface, { untile: has !== null && UNTILE.has(has), wear, dirt, scan: has });
   };
 
-  private buildStatic(): BuiltProps {
+  private *buildStatic(): Steps<BuiltProps> {
     const { scene, map, assets, scope } = this;
     const cheap = this.cheap;
     const groups = new Map<string, Group>();
@@ -554,6 +566,9 @@ class MapVisualImpl implements MapVisual {
       return g;
     };
 
+    // covers, crates and ruins wear the modules made in Blender
+    const doc = propsModel(assets, this.gfx);
+    const modules = doc ? mapModules(map, doc) : null;
     for (const b of map.boxes) {
       if (b.visible === false) continue;
       if (b.max.x - b.min.x <= 0 || b.max.y - b.min.y <= 0 || b.max.z - b.min.z <= 0) continue;
@@ -561,9 +576,12 @@ class MapVisualImpl implements MapVisual {
         waterBoxes.push(b);
         continue;
       }
+      if (modules?.add(b)) continue;
       const def = map.materials[b.material] ?? FALLBACK_DEF;
       const scan = this.usableScan(scanOf(def, b));
+      const known = groups.size;
       const g = getGroup(b, def, scan);
+      if (groups.size > known) yield; // a new material may have painted its texture
       const uv = 1 / (scan ? SCANS[scan].tile : tileOf(def));
       if (g.colors) g.geo.aabb(b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z, { uv, color: vertexColor(def.albedo, cheap) });
       else g.geo.aabb(b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z, { uv });
@@ -610,12 +628,22 @@ class MapVisualImpl implements MapVisual {
     }
 
     // props
-    const props = buildProps(scene, map.props, assets, this.gfx, scope, this.root, hashSeed(map.id), this.attach);
+    yield;
+    const props = yield* propsSteps(scene, map.props, assets, this.gfx, scope, this.root, hashSeed(map.id), this.attach);
 
     // meshes from groups
     const shadowBatches: GeoBatch[] = [];
+    if (modules && !modules.geo.isEmpty()) {
+      const mesh = modules.geo.build('map:modules', scene, propsMaterial(assets, scope, this.attach), this.root, { colors: true });
+      if (mesh) {
+        mesh.receiveShadows = true;
+        this.staticMeshes.push(mesh);
+        shadowBatches.push(modules.casters);
+      }
+    }
     const B = map.bounds;
     for (const g of groups.values()) {
+      yield;
       const mesh = g.geo.build(`map:${g.key}`, scene, g.mat, this.root, { colors: g.colors });
       if (!mesh) continue;
       mesh.receiveShadows = g.kind === 'opaque' || g.kind === 'alphaTest' || g.kind === 'exterior';
@@ -636,6 +664,7 @@ class MapVisualImpl implements MapVisual {
     for (const m of props.glowMeshes) this.glowMeshes.push(m);
     for (const m of props.alphaTestMeshes) this.alphaTestCasters.push(m);
 
+    yield;
     // shadow proxy: opaque geometry near the playable bounds + opaque props
     const proxyBatches = shadowBatches.concat(props.casterBatches);
     this.proxy = buildShadowProxy(scene, proxyBatches, this.root, {
@@ -659,7 +688,10 @@ class MapVisualImpl implements MapVisual {
         color: def?.albedo ?? '#0f2a33',
       });
     }
-    for (const w of waterReqs) this.water.push(this.buildWater(w));
+    for (const w of waterReqs) {
+      yield;
+      this.water.push(this.buildWater(w));
+    }
 
     for (const m of this.staticMeshes) {
       m.layerMask = STATIC_LAYER;
@@ -669,15 +701,16 @@ class MapVisualImpl implements MapVisual {
     }
     for (const m of this.glowMeshes) addGlowMesh(scene, m);
     if (this.proxy) addGlowMesh(scene, this.proxy);
-    this.buildDetails();
+    yield;
+    yield* this.buildDetails();
     this.freezeIn = 30;
     this.frozen = false;
     return props;
   }
 
   /** Decals, debris, plants and air: their own scope, so that a preset change can redo them alone. */
-  private buildDetails(): void {
-    this.details = buildMapDetails({
+  private *buildDetails(): Steps<void> {
+    this.details = yield* mapDetailsSteps({
       scene: this.scene,
       map: this.map,
       assets: this.assets,
@@ -897,7 +930,7 @@ class MapVisualImpl implements MapVisual {
     const cheap = useCheapMaterials(gfx);
     if (cheap !== this.cheap) {
       this.cheap = cheap;
-      this.setupSurface();
+      runAll(this.setupSurface());
       this.sun.intensity = this.map.theme.sunIntensity * (this.surface ? SUN_BOOST : 1);
       this.rebuildStatic();
       // leaving `verylow`: the scans were never loaded
@@ -912,7 +945,7 @@ class MapVisualImpl implements MapVisual {
       if (prev.drawDistance !== gfx.drawDistance) this.buildSky();
       if (prev.preset !== gfx.preset || prev.decals !== gfx.decals || prev.weather !== gfx.weather || prev.reduceMotion !== gfx.reduceMotion) {
         this.disposeDetails();
-        this.buildDetails();
+        runAll(this.buildDetails());
       }
     }
     this.applyFog();
@@ -950,7 +983,7 @@ class MapVisualImpl implements MapVisual {
     this.disposeStatic();
     this.assets.disposeScope(this.scope);
     this.buildSky();
-    this.buildStatic();
+    runAll(this.buildStatic());
     if (this.shadowGen) {
       this.shadowGen.dispose();
       this.shadowGen = null;
@@ -1037,9 +1070,10 @@ class MapVisualImpl implements MapVisual {
     }
     this.surface?.dispose();
     this.surface = null;
-    this.hemi.dispose();
-    this.sun.dispose();
-    this.actors.dispose();
+    // a build that was abandoned may not have them yet
+    (this.hemi as HemisphericLight | undefined)?.dispose();
+    (this.sun as DirectionalLight | undefined)?.dispose();
+    (this.actors as HemisphericLight | undefined)?.dispose();
     this.scene.imageProcessingConfiguration.contrast = this.prevContrast;
     this.scene.imageProcessingConfiguration.exposure = this.prevExposure;
     setGroundSampler(this.scene, null);
@@ -1114,9 +1148,21 @@ function buildShadowProxy(
 }
 
 /**
- * Builds the visual representation of a map. Synchronous (texture generation happens on demand
- * inside the AssetManager). Call `dispose()` before building another map in the same scene.
+ * Builds the visual representation of a map in one go (≈1.5 s the first time). Call `dispose()` before building another map in the same scene.
  */
 export function buildMapVisual(scene: Scene, map: MapDef, gfx: GraphicsSettings, assets: AssetManager): MapVisual {
-  return new MapVisualImpl(scene, map, gfx, assets);
+  return runAll(mapVisualSteps(scene, map, gfx, assets));
+}
+
+/** The same, a piece per step: a match loads with `runInSlices` so that the page keeps responding. */
+export function* mapVisualSteps(scene: Scene, map: MapDef, gfx: GraphicsSettings, assets: AssetManager): Steps<MapVisual> {
+  const v = new MapVisualImpl(scene, map, gfx, assets);
+  let done = false;
+  try {
+    yield* v.build();
+    done = true;
+  } finally {
+    if (!done && !scene.isDisposed) v.dispose();
+  }
+  return v;
 }

@@ -26,6 +26,7 @@ import { generateSprite } from '../engine/proceduralTextures';
 import { BillboardSystem } from './effects/billboards';
 import { TEMPLATES } from './entities/models';
 import { KEY_HEX, Template, TplCtx, type ColorKey, type FxMat, type PartMaterials } from './entities/parts';
+import { runAll, type Steps } from '../core/slices';
 import { getEmissiveMaterial, getPropMaterial, vertexColor, type PropMat } from './props/common';
 import { addGlowMesh, addShadowCaster } from './sceneRegistry';
 
@@ -129,7 +130,6 @@ export class EntityVisuals {
   private readonly mats: PartMaterials;
   private time = 0;
   private disposed = false;
-  private prewarmPending = false;
   // scratch
   private readonly mA = new Matrix();
   private readonly mB = new Matrix();
@@ -340,22 +340,27 @@ export class EntityVisuals {
   }
 
   /**
-   * Builds every template and draws each once (far below the map) on the next update so shaders
-   * compile during loading instead of on the first grenade / streak. Call once after map load.
+   * Builds every template and its colours, one per step, during loading instead of on the first grenade / streak.
+   * They stay hidden: `warmScene` compiles their shaders.
    */
-  prewarm(): void {
-    this.prewarmPending = true;
-  }
-
-  private drawPrewarm(): void {
-    this.prewarmPending = false;
+  *prewarmSteps(): Steps<void> {
     this.yawM(this.mA, 0, 0, -5000, 0);
     for (const id of Object.keys(TEMPLATES)) {
       const t = this.tpl(id);
-      t.draw(this.mA, 'ally', true, 0.5);
-      t.draw(this.mA, 'enemy', true, 0.5);
+      t.begin();
+      for (const key of id === 'bomb' ? (['ally', 'enemy', 'neutral'] as const) : (['ally', 'enemy'] as const)) {
+        t.draw(this.mA, key, true, 0.5);
+        yield;
+      }
+      // hidden again: nothing is drawn
+      t.begin();
+      t.end();
     }
-    this.tpl('bomb').draw(this.mA, 'neutral', true, 0.5);
+  }
+
+  /** The same in one go (dev pages); without `warmScene` the shaders compile when first seen. */
+  prewarm(): void {
+    runAll(this.prewarmSteps());
   }
 
   /** Interpolated visual position (HUD markers, audio). */
@@ -418,7 +423,6 @@ export class EntityVisuals {
     const dt = Math.min(0.1, Math.max(0, dtMs / 1000));
     this.time += dt;
     for (const t of this.tplList) t.begin();
-    if (this.prewarmPending) this.drawPrewarm();
     for (let i = 0; i < this.list.length; i++) {
       const e = this.list[i] as Ent;
       this.integrate(e, dt);

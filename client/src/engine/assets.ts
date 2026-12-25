@@ -33,6 +33,7 @@ import {
   type SpriteKind,
   type SurfacePattern,
 } from './proceduralTextures';
+import { parseGlb, type GlbDoc } from './glb';
 
 export type { SurfacePattern, SpriteKind } from './proceduralTextures';
 export { SCANS, type ScanId } from './scans.generated';
@@ -139,6 +140,13 @@ export function assetUrl(path: string): string {
   return b + path.replace(/^\/+/, '');
 }
 
+/** Models exported by tools/blender into client/public/models. */
+export type ModelId = 'soldier' | 'rifle' | 'arms' | 'fpanim' | 'props';
+/** Models with clips only: no maps to load. */
+const BARE: ReadonlySet<ModelId> = new Set(['fpanim']);
+/** Parsed geometry, shared between scenes (menu, match, replay). */
+const MODEL_DOCS = new Map<ModelId, GlbDoc>();
+
 export class AssetManager {
   private readonly textures = new Map<string, Entry<BaseTexture>>();
   private readonly materials = new Map<string, Entry<Material>>();
@@ -215,6 +223,73 @@ export class AssetManager {
   /** True if the scan set is loaded. */
   hasScan(id: ScanId): boolean {
     return this.textures.has(`scan:${id}:c`);
+  }
+
+  // ------------------------------------------------------------------ baked models
+
+  /** Model exported from Blender (geometry, clips) once `loadModels` has finished; its textures are `modelTexture`. */
+  model(id: ModelId): GlbDoc | null {
+    return BARE.has(id) || this.textures.has(`mdl:${id}:color`) ? (MODEL_DOCS.get(id) ?? null) : null;
+  }
+
+  modelTexture(id: ModelId, map: 'color' | 'normal' | 'orm'): BaseTexture | null {
+    return this.textures.get(`mdl:${id}:${map}`)?.value ?? null;
+  }
+
+  /**
+   * Loads models made in Blender with their baked maps. Never rejects: whoever builds a soldier or a weapon falls
+   * back to the procedural geometry. Nothing is loaded on `verylow`.
+   */
+  async loadModels(ids: Iterable<ModelId>, timeoutMs = 20000): Promise<void> {
+    if (useCheapMaterials(this.gfx)) return;
+    const aniso = this.gfx.preset === 'ultra' || this.gfx.preset === 'high' ? 8 : 4;
+    const jobs: Promise<void>[] = [];
+    for (const id of new Set(ids)) {
+      if (this.model(id)) continue;
+      const tex = (k: string): Promise<Texture> =>
+        new Promise((resolve, reject) => {
+          // glTF puts v = 0 at the top of the image
+          const t: Texture = new Texture(assetUrl(`models/${id}_${k}.webp`), this.scene, {
+            invertY: false,
+            samplingMode: Texture.TRILINEAR_SAMPLINGMODE,
+            onLoad: () => resolve(t),
+            onError: (msg) => {
+              t.dispose();
+              reject(new Error(msg ?? 'texture'));
+            },
+          });
+          t.anisotropicFilteringLevel = aniso;
+        });
+      const doc = MODEL_DOCS.has(id)
+        ? Promise.resolve()
+        : fetch(assetUrl(`models/${id}.glb`)).then(async (r) => {
+            if (!r.ok) throw new Error(`${id}.glb: ${r.status}`);
+            MODEL_DOCS.set(id, parseGlb(await r.arrayBuffer()));
+          });
+      if (BARE.has(id)) {
+        jobs.push(doc);
+        continue;
+      }
+      jobs.push(
+        Promise.all([doc, tex('color'), tex('normal'), tex('orm')]).then(([, color, normal, orm]) => {
+          if (this.disposed) {
+            for (const t of [color, normal, orm]) t.dispose();
+            return;
+          }
+          color.hasAlpha = false;
+          this.putTexture(`mdl:${id}:normal`, normal, 'global');
+          this.putTexture(`mdl:${id}:orm`, orm, 'global');
+          this.putTexture(`mdl:${id}:color`, color, 'global');
+        }),
+      );
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<PromiseSettledResult<void>[]>((r) => {
+      timer = setTimeout(() => r([]), timeoutMs);
+    });
+    const res = await Promise.race([Promise.allSettled(jobs), limit]);
+    clearTimeout(timer);
+    for (const x of res) if (x.status === 'rejected') console.warn('[assets] model not loaded, using the procedural one:', x.reason);
   }
 
   /**

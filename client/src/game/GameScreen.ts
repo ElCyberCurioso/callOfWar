@@ -50,7 +50,9 @@ import { FixedStepper, Predictor, type StepResult } from '../player/prediction';
 import { CameraFx } from '../render/cameraFx';
 import { EffectsManager } from '../render/effects';
 import { EntityVisuals, ZoneVisuals, type Relation } from '../render/entities';
-import { buildMapVisual, mapScans, type MapVisual } from '../render/mapRenderer';
+import { nextTurn, runInSlices } from '../core/slices';
+import { warmScene } from '../engine/warmScene';
+import { mapScans, mapVisualSteps, type MapVisual } from '../render/mapRenderer';
 import { ViewModel, type ViewModelInput } from '../render/viewmodel';
 import type { Settings } from '../settings/model';
 import { modal, toast } from '../ui/components/kit';
@@ -316,6 +318,7 @@ export class GameScreen {
       ge.start();
     }
     this.ge = ge;
+    ge.held = true; // el menú que hay detrás no se sigue dibujando: retrasa la carga
     const gfx: GraphicsSettings = this.settings.graphics;
     this.map = await loadMap(this.start.mapId);
     if (this.isDisposed()) return;
@@ -334,19 +337,30 @@ export class GameScreen {
     cam.rotationQuaternion = null as unknown as FreeCamera['rotationQuaternion'];
     this.camera = cam;
     this.assets = new AssetManager(scene, gfx);
-    await this.assets.loadScans([...mapScans(this.map), ...CLOTH_SCANS]);
+    await Promise.all([this.assets.loadScans([...mapScans(this.map), ...CLOTH_SCANS]), this.assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props'])]);
     if (this.isDisposed()) return;
-    this.visual = buildMapVisual(scene, this.map, gfx, this.assets);
+    // Por trozos: de una vez son más de 1,5 s sin responder.
+    const alive = (): boolean => !this.isDisposed();
+    const visual = await runInSlices(mapVisualSteps(scene, this.map, gfx, this.assets), alive);
+    if (!visual) return;
+    this.visual = visual;
     this.world = new CollisionWorld(this.map.boxes);
+    await nextTurn();
+    if (this.isDisposed()) return;
     this.vm = new ViewModel(scene, cam, this.assets, gfx);
     this.vm.setFov(gfx.viewmodelFov);
+    this.vm.onReloadCue = (cue) => this.feedback.reloadCue(cue);
     this.motionBlur = new MotionBlur(cam);
+    await nextTurn();
+    if (this.isDisposed()) return;
     this.effects = new EffectsManager(scene, this.assets, gfx);
     this.entities = new EntityVisuals(scene, this.assets, gfx);
     this.zones = new ZoneVisuals(scene, gfx);
     const mode = MODE_BY_ID[this.start.modeId];
     if (mode?.requires.includes('bombSites')) { this.bombSites = this.map.objectives.bombSites; this.zones.setBombSites(this.bombSites); }
-    try { this.effects.prewarm(); this.entities.prewarm(); } catch (e) { console.warn('[game] prewarm', e); }
+    try { await runInSlices(this.entities.prewarmSteps(), alive); } catch (e) { console.warn('[game] prewarm', e); }
+    if (this.isDisposed()) return;
+    try { this.effects.prewarm(); } catch (e) { console.warn('[game] prewarm', e); }
     this.remotes = new RemotePlayers(scene, this.assets, this.world, this.session.roster, {
       footstep: (surface, pos, gait, loud) => this.audio()?.playFootstep(surface, pos, { gait, volumeMult: loud }),
       slide: (surface, pos, loud) => this.audio()?.playSlide(surface, pos, false, loud),
@@ -357,6 +371,8 @@ export class GameScreen {
     this.remotes.myTeam = this.myTeam;
     this.remotes.teams = this.teams;
     this.remotes.showAll = this.isSpectator;
+    await runInSlices(this.remotes.createSteps(this.you), alive);
+    if (this.isDisposed()) return;
     const mm = this.visual.minimap;
     this.hud.setMinimapBase(mm.canvas, (x, z) => { const r = mm.worldToMinimap(x, z); return { u: r.u * mm.canvas.width, v: r.v * mm.canvas.height }; });
 
@@ -368,7 +384,11 @@ export class GameScreen {
       seed: weaponSeedFor(this.start.seed, this.you),
     };
     this.predictor = new Predictor(this.world, this.stepInputs);
+    await nextTurn();
+    if (this.isDisposed()) return;
     this.applyLoadoutVisuals(lo);
+    await nextTurn();
+    if (this.isDisposed()) return;
     const sp = this.map.spawns[0];
     if (sp) { this.eye.x = sp.pos.x; this.eye.y = sp.pos.y + 1.62; this.eye.z = sp.pos.z; this.viewYaw = sp.yaw; }
 
@@ -420,6 +440,16 @@ export class GameScreen {
     ge.setScene(scene, cam);
     this.applyExtras(); // después de los efectos del motor: el desenfoque va el último
     this.vm.attachCamera();
+    // Todos los shaders antes de enseñar nada: si no, los prepara el primer fotograma, con el jugador ya en la partida.
+    try {
+      this.effects.update(16);
+      this.visual.update(16, cam.position);
+      await warmScene(scene, alive);
+    } catch (e) { console.warn('[game] shaders', e); }
+    if (this.isDisposed()) return;
+    // Quien se fue antes de escuchar la red sigue creado: aquí ya no está en la plantilla.
+    for (const id of [...this.remotes.map.keys()]) if (!s.roster.has(id)) this.remotes.remove(id);
+    ge.held = false;
     ge.setFrameCallback((dt) => this.frame(dt));
     this.loadingEl?.remove();
     this.loadingEl = null;
@@ -1057,6 +1087,7 @@ export class GameScreen {
     this.feedback.landedSpeed = 0;
     v.reloadT = w.reloadLeftMs > 0 ? 1 - w.reloadLeftMs / Math.max(1, w.reloadTotalMs) : null;
     v.reloadEmpty = w.reloadEmpty;
+    v.dry = w.ammo[w.active] === 0;
     v.switchT = w.switchLeftMs > 0 ? 1 - w.switchLeftMs / Math.max(1, w.switchTotalMs) : null;
     v.inspectT = w.inspectLeftMs > 0 ? Math.min(1, 1 - w.inspectLeftMs / this.feedback.inspectTotal) : null;
     v.meleeT = w.meleeLeftMs > 0 ? Math.min(1, 1 - w.meleeLeftMs / this.feedback.meleeTotal) : null;
@@ -1227,7 +1258,7 @@ export class GameScreen {
     this.input = null;
     const a = this.audioRef;
     if (a) { a.setOcclusionProvider(null); a.setAmbient(null); a.setAcoustics(null); }
-    if (this.ge) this.ge.setFrameCallback(null);
+    if (this.ge) { this.ge.setFrameCallback(null); this.ge.held = false; }
     // Cada módulo por separado: un fallo de carga a medias no debe impedir liberar el resto.
     const parts: Array<{ dispose(): void } | null | undefined> = [this.motionBlur, this.remotes, this.vm, this.effects, this.entities, this.zones, this.visual, this.assets, this.scene];
     for (const part of parts) {

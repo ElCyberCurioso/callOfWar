@@ -67,12 +67,13 @@ test('el campo de tiro nunca queda en silencio y cada disparo suena por capas y 
   const fire = async (): Promise<void> => { await page.mouse.down(); await page.waitForTimeout(40); await page.mouse.up(); };
   const shots: Started[][] = [];
   for (let i = 0; i < 4; i++) shots.push(await during(page, fire));
-  for (const s of shots) {
-    const layers = s.filter((x) => Math.abs(x.at - (s[0]?.at ?? 0)) < 5);
+  // El disparo es el grupo más numeroso: si la bala acierta, el aviso de impacto puede sonar unos milisegundos antes.
+  const groups = shots.map((s) => s.map((a) => s.filter((x) => x.at >= a.at && x.at - a.at < 5)).reduce((best, g) => (g.length > best.length ? g : best), [] as Started[]));
+  for (const layers of groups) {
     expect(layers.length).toBeGreaterThanOrEqual(4);
     for (const l of layers) { expect(l.rate).toBeGreaterThan(0.92); expect(l.rate).toBeLessThan(1.08); }
   }
-  expect(new Set(shots.map((s) => s[0]?.rate.toFixed(4))).size).toBe(4);
+  expect(new Set(groups.map((g) => g.map((l) => l.rate.toFixed(4)).join())).size).toBe(4);
   const [loud] = await Promise.all([levels(page, 4), fire()]);
   expect(Math.max(...loud)).toBeGreaterThan(Math.max(...quiet) * 2);
 

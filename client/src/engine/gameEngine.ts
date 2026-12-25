@@ -54,6 +54,8 @@ export interface GameEngine {
   /** Scene rendered automatically every frame with post-processing attached to `camera`. */
   setScene(scene: Scene | null, camera?: Camera | null): void;
   readonly activeScene: Scene | null;
+  /** While true nothing is drawn or updated and the last image stays on screen (a scene is being prepared). */
+  held: boolean;
   setFrameCallback(cb: ((dtMs: number) => void) | null): void;
   start(): void;
   stop(): void;
@@ -73,6 +75,7 @@ class GameEngineImpl implements GameEngine {
   private scene: Scene | null = null;
   private camera: Camera | null = null;
   private postFx: PostFx | null = null;
+  held = false;
   private frameCb: ((dtMs: number) => void) | null = null;
   private isRunning = false;
   private contextLost = false;
@@ -203,7 +206,7 @@ class GameEngineImpl implements GameEngine {
     const now = performance.now();
     const tickDt = now - this.lastTick;
     this.lastTick = now;
-    if (this.contextLost || this.disposed) return;
+    if (this.contextLost || this.disposed || this.held) return;
     const cap = this.gfx.fpsLimit;
     if (cap > 0) {
       const interval = 1000 / cap;

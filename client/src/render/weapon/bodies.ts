@@ -270,11 +270,21 @@ function railCover(wg: WeaponGeo, x: number, y: number, z0: number, z1: number, 
   wg.as(FIN.base, () => wg.loft('sec', rings, { cap0: true, cap1: true, rows, crease: 0.6 }), { stipple: 0.8 });
 }
 
-/** Builds a long gun. */
-export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): WeaponLayout {
+/**
+ * Builds a long gun. With `baked` (rifle made in Blender, see baked.ts) the parts that model brings are left out and
+ * its group names are added to the set; the layout is the same either way.
+ */
+export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, baked: Set<string> | null = null): WeaponLayout {
   const spec = def.model;
+  const has = baked !== null;
+  /** Geometry of `fn` comes from group `name` of the baked model when `when` holds. */
+  const part = <T>(name: string, when: boolean, fn: () => T): T => {
+    if (has && when && name) baked.add(name);
+    return wg.without(has && when, fn);
+  };
   const P = longParams(spec, def);
-  const details = spec.details ?? [];
+  // the baked rifle has a full-length rail instead of the raised one
+  const details = (spec.details ?? []).filter((d) => !has || d !== 'carry_handle_rail');
   const bm = barrelMods(att.barrel);
   const hw = P.hw;
   const style = P.style;
@@ -308,6 +318,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
   let stockZ0 = P.recvZ0;
   let buttZ = muzzleBase - spec.length;
 
+  part('fijo', true, () => {
   switch (style) {
     case 'ar': {
       // upper receiver: straight walls, shoulders sloping up to the rail
@@ -587,6 +598,8 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
       break;
     }
   }
+  });
+  if (has) for (const g of ['cerrojo', 'palanca', 'gatillo']) baked.add(g);
 
   // ============================================================ handguard
   const hgLen = hgZ1 - hgZ0;
@@ -594,6 +607,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
   let hgBottom = hgY - hs / 2;
   let hgTop = hgY + hs / 2;
   let sideX = hs / 2;
+  part('', true, () => {
   if (style === 'pump') {
     // magazine tube under the barrel + pump fore-end (action group)
     const tubeD = 0.024 * (att.magazine?.id === 'mag_extended' ? 1 : 1);
@@ -732,13 +746,18 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
     hgTop = sd / 2;
     sideX = sd / 2;
   }
+  });
+  if (has) {
+    hgTop = P.upTop;
+    if (!att.grip) baked.add('cubiertas');
+  }
 
   // ============================================================ top rail on receiver
   const carryHandle = details.includes('carry_handle_rail') || (details.includes('carry_handle') && style === 'lmg');
   let mountTop = railTop;
   let mountZ0 = topRailZ0;
   let mountZ1 = topRailZ1;
-  if (style !== 'lmg') wg.railZ('dark', 0, P.upTop, topRailZ0, topRailZ1);
+  if (style !== 'lmg') part('', true, () => wg.railZ('dark', 0, P.upTop, topRailZ0, topRailZ1));
   if (details.includes('carry_handle_rail')) {
     // raised carry handle with its own rail (optics sit on it)
     const hz0 = P.recvZ0 + 0.03;
@@ -770,6 +789,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
   // ============================================================ barrel + gas block
   const barrelStart = Math.max(barrelZ0, style === 'bullpup' ? 0.0 : P.recvZ1 - 0.01);
   const step = Math.min(hgZ1 + 0.035, barrelZ1 - 0.02);
+  part('canon', !att.barrel, () => {
   wg.latheZ('metal', 0, 0, wg.detail && step > barrelStart + 0.02
     ? [barrelStart, bd * 0.54, step, bd * 0.54, step + 0.003, bd * 0.49, barrelZ1 - 0.0015, bd * 0.49, barrelZ1, bd * 0.44]
     : [barrelStart, bd * 0.54, barrelZ1, bd * 0.5], 14, { cap0: true, cap1: true, bevel: wg.detail && step > barrelStart + 0.02 ? [1, 3] : [] });
@@ -786,6 +806,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
     wg.pins2('metal', g + 0.0045, -0.001, hgZ1 + 0.007, 0.0045);
     wg.pins2('metal', g + 0.0045, -0.001, hgZ1 + 0.017, 0.0045);
   }
+  });
   if (style === 'pump') {
     // vent rib on the barrel + bead
     wg.box('metal', 0, bd / 2 + 0.003, (P.recvZ1 + barrelZ1) / 2, 0.008, 0.004, barrelZ1 - P.recvZ1);
@@ -794,7 +815,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
   // ============================================================ muzzle device
   const muzzleKind = style === 'pdw' && !att.muzzle ? 'none' : muzzleOf(att.muzzle, P.defaultMuzzle);
   const muzzleStart = style === 'pdw' ? hgZ1 : barrelZ1;
-  const muzzleZ = buildMuzzle(wg, muzzleKind, muzzleStart, 0, style === 'pdw' ? 0.02 : bd, style === 'lmg' ? 1.2 : 1);
+  const muzzleZ = part('apagallamas', !att.muzzle && !att.barrel, () => buildMuzzle(wg, muzzleKind, muzzleStart, 0, style === 'pdw' ? 0.02 : bd, style === 'lmg' ? 1.2 : 1));
 
   // ============================================================ stock
   const stockStyle = style === 'pdw' || style === 'bullpup' ? 'none' : stockOf(att.stock, spec.stock);
@@ -812,6 +833,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
       buildStock(wg, 'none', stockZ0, buttZ, stockTopY, hw);
       buttCenter = { x: 0, y: stockTopY - 0.02, z: stockZ0 - 0.01 };
     } else {
+      part('culata', !att.stock, () => {
       // buffer tube between receiver and stock for AR-pattern + tactical/light stocks
       if (style === 'ar' && stockStyle !== 'tactical' && stockStyle !== 'light') {
         wg.as(FIN.anod, () => wg.tubeZ('metal', 0, stockTopY - 0.012, stockZ0 - 0.04, stockZ0, 0.028, 0.028, 14));
@@ -819,18 +841,17 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
         wg.tubeZ('metal', 0, stockTopY - 0.012, stockZ0 - 0.021, stockZ0 - 0.012, 0.0325, 0.0325, 14);
         if (wg.detail) wg.as(FIN.void, () => { for (let i = 0; i < 4; i++) { const a = 0.4 + i * 0.75; wg.plainBox('metal', Math.cos(a) * 0.0157, stockTopY - 0.012 + Math.sin(a) * 0.0157, stockZ0 - 0.0195, 0.0016, 0.0045, 0.0035, 0, 0, a); } });
       }
-      const z = buildStock(wg, stockStyle, stockZ0 - (style === 'ar' && stockStyle !== 'tactical' && stockStyle !== 'light' ? 0.035 : 0), buttZ, stockTopY, hw);
+      buildStock(wg, stockStyle, stockZ0 - (style === 'ar' && stockStyle !== 'tactical' && stockStyle !== 'light' ? 0.035 : 0), buttZ, stockTopY, hw);
       buttCenter = { x: 0, y: stockTopY - 0.05, z: buttZ + 0.01 };
-      void z;
+      });
     }
   }
 
   // ============================================================ grip + trigger group
   const rearGrip = att.extra?.id === 'extra_rear_grip';
-  if (style !== 'pdw') buildPistolGrip(wg, P.gripZ, gripY, rearGrip, style === 'smg' || style === 'bolt' ? 'sec' : 'sec');
-  else buildPistolGrip(wg, P.gripZ, -0.045, rearGrip, 'sec');
+  part('empunadura', !rearGrip, () => buildPistolGrip(wg, P.gripZ, style === 'pdw' ? -0.045 : gripY, rearGrip, 'sec'));
   const tgBottom = style === 'pdw' ? -0.045 : P.lowBot;
-  buildTriggerGroup(wg, P.gripZ + 0.016, tgBottom, hw, style === 'bullpup' ? 0.045 : Math.min(P.magZ - P.mag.d / 2 - 0.004, 0.045));
+  part('', true, () => buildTriggerGroup(wg, P.gripZ + 0.016, tgBottom, hw, style === 'bullpup' ? 0.045 : Math.min(P.magZ - P.mag.d / 2 - 0.004, 0.045)));
   if (style === 'bullpup') {
     // long trigger linkage housing to the rear sear
     wg.as(FIN.polymer, () => wg.box('body', 0, P.lowBot + 0.004, -0.06, hw * 2 - 0.004, 0.012, 0.1));
@@ -858,7 +879,8 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
     }
     magHandY = buildMagazine(wg, 'belt', P.mag, magMod, magPivot.z, magPivot.y);
   } else if (magShape !== 'tube') {
-    magHandY = buildMagazine(wg, magShape, P.mag, magMod, magPivot.z, magPivot.y);
+    magHandY = part('cargador', magMod === 'none' || magMod === 'plus', () => buildMagazine(wg, magShape, P.mag, magMod, magPivot.z, magPivot.y));
+    if (has && magMod === 'plus') baked.add('base_plus');
   }
   const magHand =
     magShape === 'drum'
@@ -888,7 +910,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
     if (opticDef.id === 'optic_precision') cz = Math.max(mountZ0 + 0.05, (mountZ0 + mountZ1) / 2 + 0.02);
     if (style === 'bullpup' && opticDef.id !== 'optic_precision') cz = Math.max(cz, -0.05);
     void len;
-    const r = buildOptic(wg, opticDef.id, cz, mountTop, false);
+    const r = part('punto_rojo', opticDef.id === 'optic_red_dot', () => buildOptic(wg, opticDef.id, cz, mountTop, false));
     sightAxisY = r.axisY;
     sightRearZ = r.rearZ;
     eyeRelief = r.eyeRelief;
@@ -897,8 +919,10 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
     aimZ = r.reticleZ;
     adsVmZoom = r.adsVmZoom ?? adsVmZoom;
     // folded irons
+    part('miras_plegadas', true, () => {
     if (style !== 'pump' && style !== 'lmg' && !scopeMount) buildRearIron(wg, Math.min(cz - 0.06, ironRearZ), mountTop - 0.0105, true);
     if (style === 'ar' || style === 'ak' || style === 'smg') buildFrontIron(wg, hgZ1 - 0.03, hgTop + (style === 'smg' ? 0 : 0.0105), hgTop + 0.03, true);
+    });
   } else if (style === 'pump') {
     // rifle-style shotgun sights: ghost ring on the receiver, ramped post at the muzzle
     sightRearZ = P.recvZ0 + 0.03;
@@ -913,7 +937,9 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
     wg.box('metal', 0, sightAxisY - 0.0065, frontSightZ, 0.0026, 0.013, 0.004);
     if (wg.detail) wg.box('emit', 0, sightAxisY - 0.0016, frontSightZ - 0.0022, 0.0022, 0.0022, 0.0006);
   } else {
-    sightAxisY = buildRearIron(wg, ironRearZ, mountTop - 0.0105, false);
+    const irons = has;
+    if (irons) baked.add('miras');
+    sightAxisY = wg.without(irons, () => buildRearIron(wg, ironRearZ, mountTop - 0.0105, false));
     sightRearZ = ironRearZ;
     eyeRelief = 0.25;
     if (scopeMount || details.includes('carry_handle_rail')) {
@@ -922,7 +948,8 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
       buildFrontIron(wg, frontSightZ, mountTop - 0.0105, sightAxisY, false);
     } else if (style === 'ar' || style === 'ak' || style === 'smg' || style === 'lmg') {
       frontSightZ = hgZ1 - 0.03;
-      buildFrontIron(wg, frontSightZ, hgTop + (spec.handguard === 'slim' && style !== 'ar' ? 0.003 : 0.0105), sightAxisY, false);
+      const fz = frontSightZ;
+      wg.without(irons, () => buildFrontIron(wg, fz, hgTop + (spec.handguard === 'slim' && style !== 'ar' ? 0.003 : 0.0105), sightAxisY, false));
     } else {
       frontSightZ = Math.min(mountZ1 + 0.06, hgZ1 - 0.02);
       // on the pdw the base sits on the round shroud
@@ -938,7 +965,8 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
   if (att.grip && style !== 'pump') {
     const gz = Math.min(hgZ1 - 0.04, hgZ0 + hgLen * 0.55);
     gripSlotZ = gz;
-    const r = buildForegrip(wg, att.grip.id, gz, style === 'pdw' ? -0.06 : hgBottom);
+    const id = att.grip.id;
+    const r = part('asidero', id === 'grip_vertical', () => buildForegrip(wg, id, gz, style === 'pdw' ? -0.06 : hgBottom));
     gripL = r.hand;
   }
   const bipodStub = details.includes('bipod_stub');
@@ -951,7 +979,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet): Wea
   if (att.extra?.id === 'extra_flashlight') flashlight = buildFlashlight(wg, sideX, style === 'pump' ? -0.002 : (hgY + hgTop) / 2 - 0.004, extraZ, 1);
 
   // sling QD points
-  if (wg.detail && style !== 'pdw') {
+  if (wg.detail && style !== 'pdw' && !has) {
     wg.cylX('metal', -hw - 0.003, P.upTop - 0.02, P.recvZ0 + 0.01, 0.01, 0.004, 10);
     wg.cylX('metal', -sideX - 0.004, hgY, hgZ1 - 0.02, 0.01, 0.004, 10);
   }

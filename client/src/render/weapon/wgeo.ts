@@ -55,6 +55,7 @@ export class WeaponGeo {
   group: WeaponGroup = 'static';
   private fin: Finish = FIN.base;
   private look: PartLook = {};
+  private scratch: GeoBatch | null = null;
 
   constructor(
     readonly lod: 0 | 1,
@@ -104,6 +105,7 @@ export class WeaponGeo {
   }
 
   batch(layer: WeaponLayer, group: WeaponGroup = this.group): GeoBatch {
+    if (this.scratch && layer !== 'glass' && layer !== 'ret') return this.scratch;
     const key = `${group}|${layer}`;
     let b = this.batches.get(key);
     if (!b) {
@@ -111,6 +113,17 @@ export class WeaponGeo {
       this.batches.set(key, b);
     }
     return b.geo;
+  }
+
+  /** Runs `fn` without keeping its geometry (a baked model replaces it) except lenses and reticles. */
+  without<T>(replaced: boolean, fn: () => T): T {
+    if (!replaced || this.scratch) return fn();
+    this.scratch = new GeoBatch(1);
+    try {
+      return fn();
+    } finally {
+      this.scratch = null;
+    }
   }
 
   /** Transform adjusted by the active group's pivot. */

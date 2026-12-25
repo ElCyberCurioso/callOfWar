@@ -2,6 +2,7 @@
  * Procedural texture atlases of the dressing, painted pixel by pixel into typed arrays (row 0 is v = 0, so y grows up):
  * the 4×4 decal atlas (colour + coverage, height and roughness) and the 4-species plant atlas.
  */
+import type { Steps } from '../../core/slices';
 import { mulberry32, type Rng } from '../../engine/proceduralTextures';
 
 const CELL = 256;
@@ -424,6 +425,11 @@ export function prewarmDecalAtlas(): void {
     if (!paintStep()) requestIdleCallback(step);
   };
   requestIdleCallback(step);
+}
+
+/** Finishes the atlas, a cell per step. */
+export function* decalAtlasSteps(): Steps<void> {
+  while (!paintStep()) yield;
 }
 
 export function decalAtlas(): DecalAtlas {

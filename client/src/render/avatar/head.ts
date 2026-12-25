@@ -105,7 +105,15 @@ const arc = (c: Crown, a0: number, a1: number, n: number, y: (psi: number) => nu
     return onCrown(c, psi, y(psi), off);
   });
 
-export function buildHead(k: Kit): void {
+export interface HeadParts {
+  /** Neck, face, ears, eyes and balaclava. */
+  face: boolean;
+  /** High-cut helmet and headset. */
+  tactical: boolean;
+}
+
+/** The baked soldier (baked.ts) brings its own face and tactical helmet; the other headgear goes on top of it. */
+export function buildHead(k: Kit, parts: HeadParts = { face: true, tactical: true }): void {
   const { hi, rest, look } = k;
   const U = k.g('uniform');
   const V = k.g('vest');
@@ -142,10 +150,12 @@ export function buildHead(k: Kit): void {
     { y: -0.03, a: 0.055, b: 0.058, z: -0.005, div: 2 },
     { y: 0.03, a: 0.056, b: 0.058, z: 0 },
   ];
-  (balaclava ? U : S).tube(H, N, { nu: hi ? 14 : 7, weight: neckW, disp: (p, y) => (balaclava ? 0.004 + (hi ? 0.0025 * Math.sin(y * 210 + 2 * Math.sin(p * 2)) : 0) : 0.0035 * gauss((Math.abs(dAng(p, FRONT)) - 0.7) / 0.25)), ...(balaclava ? {} : { uvAt: headUv }) });
+  if (parts.face) (balaclava ? U : S).tube(H, N, { nu: hi ? 14 : 7, weight: neckW, disp: (p, y) => (balaclava ? 0.004 + (hi ? 0.0025 * Math.sin(y * 210 + 2 * Math.sin(p * 2)) : 0) : 0.0035 * gauss((Math.abs(dAng(p, FRONT)) - 0.7) / 0.25)), ...(balaclava ? {} : { uvAt: headUv }) });
 
   // ---------------------------------------------------------------- face
-  if (balaclava) {
+  if (!parts.face) {
+    // already there
+  } else if (balaclava) {
     // knitted hood with an eye opening; the skin shows through it
     U.tube(H, SKULL, {
       nu: 0,
@@ -163,7 +173,7 @@ export function buildHead(k: Kit): void {
   } else {
     S.tube(H, SKULL, { nu: 0, us: columns(hi ? (hidden ? 14 : 22) : 10), rows: hi ? (hidden ? 0.45 : 0.78) : 0.4, ...bone, uvAt: headUv, disp: (p, y) => face(p, y, 1) - (covered || hood ? 0.009 * smooth(0.135, 0.17, y) : 0) });
   }
-  if (hi && mask !== 'visor') {
+  if (parts.face && hi && mask !== 'visor') {
     // eyeballs: the vertex colour cancels the skin tone of the material
     const sk = hexColor(look.skin).toLinearSpace();
     const w: RGB = [Math.min(4, 0.42 / Math.max(0.05, sk.r)), Math.min(5, 0.4 / Math.max(0.05, sk.g)), Math.min(6, 0.38 / Math.max(0.05, sk.b))];
@@ -185,7 +195,7 @@ export function buildHead(k: Kit): void {
         { closed: true, out: [0, 0, 1], ...bone, color: (_u, v) => (v > 0.9 ? [w[0] * 0.3, w[1] * 0.3, w[2] * 0.3] : w), uv: (u, v) => [EYE_UV.u + (lid(u, v)[0] / 0.0125) * EYE_UV.r, EYE_UV.v + (lid(u, v)[1] / 0.0125) * EYE_UV.r] },
       );
   }
-  if (hi && !balaclava && !hood && !covered)
+  if (parts.face && hi && !balaclava && !hood && !covered)
     for (const s of [1, -1] as const)
       S.shell(at(0.069 * s, 0.093, -0.008, 0, s * (FRONT + 0.35), 0), { R: 0.3, hw: 0.018, hh: 0.032, t: 0.012, dome: -0.006, n: 2.2, lift: (x, y) => 0.003 * gauss((Math.hypot(x, y) - 0.55) / 0.18) }, 12, [0, 0.4, 0.7], { ...bone, uv: () => [0.76, skinV(0.08)], color: (_u, v) => (v < 0.5 ? k.tone(0.55) : [1, 1, 1]) });
 
@@ -198,13 +208,13 @@ export function buildHead(k: Kit): void {
       break;
     case 'tactical':
     case 'heavy':
-      buildHelmet(helmet === 'heavy');
+      if (helmet === 'heavy' || parts.tactical) buildHelmet(helmet === 'heavy');
       break;
     case 'hood':
       buildHood();
       break;
   }
-  if (covered) headset();
+  if (covered && (helmet !== 'tactical' || parts.tactical)) headset();
 
   // ---------------------------------------------------------------- masks
   const strapY = helmet === 'cap' ? 0.125 : hood ? 0.12 : 0.145;

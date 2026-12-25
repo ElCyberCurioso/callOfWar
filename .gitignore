@@ -11,3 +11,6 @@ test-results/
 server/.data/
 .DS_Store
 tests/e2e/.dist/
+art/build/
+art/*.blend1
+__pycache__/

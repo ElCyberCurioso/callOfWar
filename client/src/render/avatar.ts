@@ -23,7 +23,8 @@ import type { AssetManager } from '../engine/assets';
 import { hexColor } from '../engine/assets';
 import { addShadowCaster } from './sceneRegistry';
 import { Rig } from './avatar/rig';
-import { SOLDIER_BONES, SOLDIER_BOUNDS, buildSoldierParts, UPPER_ARM_LEN, FORE_ARM_LEN } from './avatar/body';
+import { SOLDIER_BONES, SOLDIER_BOUNDS, buildSoldierParts, soldierModel, UPPER_ARM_LEN, FORE_ARM_LEN, THIGH_LEN, SHIN_LEN } from './avatar/body';
+import { CH, sampleClip, type BakedSoldier } from './avatar/baked';
 import { avatarMaterials, relationMat, resolveLook, RELATION_COLORS, type AvatarMaterials, type Relation, type ResolvedLook } from './avatar/amat';
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
@@ -121,9 +122,12 @@ const IDENT_Q = Quaternion.Identity();
  */
 export function prepareSoldier(assets: AssetManager, cosmetics: PlayerCosmetics, operator: OperatorDef, lod: 0 | 1): void {
   const look = resolveLook(cosmetics, operator);
-  // the first soldier of a scene also pays for the skin and cloth textures
-  for (const rel of ['ally', 'enemy'] as const) avatarMaterials(assets, look, rel);
-  buildSoldierParts(assets, look, lod);
+  const parts = buildSoldierParts(assets, look, lod);
+  // the first soldier of a scene also pays for the textures of its materials
+  for (const rel of ['ally', 'enemy'] as const) {
+    const mats = avatarMaterials(assets, look, rel);
+    for (const p of parts) void mats[p.key];
+  }
 }
 
 export class PlayerAvatar {
@@ -143,6 +147,8 @@ export class PlayerAvatar {
   private meshesLod: [Mesh[] | null, Mesh[] | null] = [null, null];
   private highlighted = false;
   private readonly opts: Required<PlayerAvatarOptions>;
+  /** Body and clips made in Blender; null = procedural body and gait. */
+  private model: BakedSoldier | null = null;
   private weaponArgs: { def: WeaponDef; atts: AttachmentDef[]; camo: CamoDef | null } | null = null;
   private disposed = false;
 
@@ -168,6 +174,16 @@ export class PlayerAvatar {
   private readonly land = new Spring(0, 160, 0.6);
   private wasAir = false;
   private slideKick = 0;
+  // legs (Blender clips): travel direction relative to the hips, feet planted while turning on the spot
+  private heading = 0;
+  private backwards = false;
+  private moveW = 0;
+  private plantYaw = NaN;
+  private stepT = 1;
+  private stepFrom = 0;
+  private readonly gm = new Float32Array(CH.N);
+  private readonly gi = new Float32Array(CH.N);
+  private readonly bindQ = new Map<string, Quaternion>();
   // death
   private deathT = -1;
   private readonly fallDir = new Vector3(0, 0, -1);
@@ -222,7 +238,9 @@ export class PlayerAvatar {
   // ================================================================== building
 
   private buildBody(lod: 0 | 1): void {
-    const parts = buildSoldierParts(this.assets, this.look, lod).map((p) => ({ ...p, mat: this.mats[p.key] }));
+    this.model = soldierModel(this.assets);
+    const bones = this.model?.bones ?? null;
+    const parts = buildSoldierParts(this.assets, this.look, lod).map((p) => ({ ...p, mat: this.mats[p.key], bind: p.bound ? bones : null }));
     const b = SOLDIER_BOUNDS;
     const meshes = this.rig.buildSkinned(parts, `avatar:lod${lod}`, {
       min: new Vector3(b.min.x, b.min.y, b.min.z),
@@ -473,8 +491,12 @@ export class PlayerAvatar {
 
     // gait phase (distance driven)
     const proneMove = this.proneW > 0.5;
-    const stride = proneMove ? 0.7 : this.crouchW > 0.5 ? 1.15 : lerp(1.45, 2.7, clamp01((this.spd - 2) / 6));
-    this.phase = (this.phase + (this.spd * dt * PI * 2) / stride) % (PI * 2);
+    const model = this.model;
+    if (model && !proneMove) this.sampleGait(model, dt, dx, dz, st.yaw);
+    else {
+      const stride = proneMove ? 0.7 : this.crouchW > 0.5 ? 1.15 : lerp(1.45, 2.7, clamp01((this.spd - 2) / 6));
+      this.phase = (this.phase + (this.spd * dt * PI * 2) / stride) % (PI * 2);
+    }
     const ampN = clamp01(this.spd / 5.2);
 
     // ---------------------------------------------------------------- stance poses
@@ -546,6 +568,7 @@ export class PlayerAvatar {
     }
     const pose = this.pose;
     lerpPose(pose, stand, crouch, clamp01(this.crouchW - this.proneW));
+    if (model) this.gaitPose(pose);
     if (this.proneW > 0.001) lerpPose(pose, pose, prone, this.proneW);
 
     // slide overlay
@@ -660,6 +683,11 @@ export class PlayerAvatar {
     quatRotX((pose[P.shLrx] as number) / 2, rig.node('kneeL').rotationQuaternion as Quaternion);
     quatRotX((pose[P.shRrx] as number) / 2, rig.node('kneeR').rotationQuaternion as Quaternion);
 
+    if (model) {
+      this.plantLegs((1 - this.proneW) * (1 - this.slideW) * (1 - this.airW) * ikW);
+      this.updateHelpers(model);
+    }
+
     this.root.computeWorldMatrix(true);
     pel.computeWorldMatrix(true);
     rig.node('spine').computeWorldMatrix(true);
@@ -684,6 +712,168 @@ export class PlayerAvatar {
     for (const side of ['L', 'R'] as const) {
       const q = rig.node(`foreArm${side}`).rotationQuaternion as Quaternion;
       quatRotX(Math.atan2(q.x, q.w), rig.node(`elbow${side}`).rotationQuaternion as Quaternion);
+    }
+    if (model) this.bindHalf(model, 'shoulder', 'upperArm', 'chest');
+  }
+
+  // ================================================================== gait from the Blender clips
+
+  /** Mixes the clips for the current speed and stance and advances the phase by the distance covered. */
+  private sampleGait(m: BakedSoldier, dt: number, dx: number, dz: number, yaw: number): void {
+    const c = m.clips;
+    const v = this.spd;
+    const cr = clamp01(this.crouchW - this.proneW);
+    this.moveW = smoothstep(0.15, 0.9, v);
+    // hips turn towards where the soldier goes; walking backwards plays the cycle in reverse
+    if (dz < -0.3) this.backwards = true;
+    else if (dz > -0.1) this.backwards = false;
+    const sg = this.backwards ? -1 : 1;
+    this.heading = damp(this.heading, this.moveW > 0.05 ? Math.atan2(dx * sg, Math.max(0, dz * sg)) : 0, 9, dt);
+
+    // sideways the steps stay short and low: the heel of a run would cross behind the other leg
+    const run = smoothstep(2.2, 4.2, v) * (1 - 0.6 * Math.abs(Math.sin(this.heading)));
+    const spr = Math.max(this.sprintW * smoothstep(4.6, 6, v), smoothstep(5.6, 6.8, v));
+    const w = [(1 - cr) * (1 - run), (1 - cr) * run * (1 - spr), (1 - cr) * run * spr, cr] as const;
+    const set = [c.andar, c.correr, c.esprintar, c.agachado] as const;
+    let stride = 0;
+    let ref = 0;
+    for (let i = 0; i < 4; i++) {
+      stride += w[i]! * set[i]!.stride;
+      ref += w[i]! * set[i]!.speed;
+    }
+    // slower than the clip: shorter steps rather than slow motion
+    const short = clamp(0.35 + (0.65 * v) / Math.max(0.1, ref), 0.45, 1);
+    stride *= short;
+    this.phase = (this.phase + (sg * v * dt * PI * 2) / Math.max(0.3, stride)) % (PI * 2);
+    const u = this.phase / (PI * 2);
+    this.gm.fill(0);
+    if (this.moveW > 0) for (let i = 0; i < 4; i++) if (w[i]! > 0.001) sampleClip(set[i]!, u, w[i]!, this.gm);
+    this.gi.fill(0);
+    if (cr < 0.999) sampleClip(c.reposo, this.time / c.reposo.seconds, 1 - cr, this.gi);
+    if (cr > 0.001) sampleClip(c.cuclillas, this.time / c.cuclillas.seconds, cr, this.gi);
+    for (const f of [CH.footL, CH.footR]) this.gm[f + 2]! *= short;
+    for (let i = 0; i < CH.N; i++) this.gm[i] = lerp(this.gi[i]!, this.gm[i]!, this.moveW);
+
+    // standing still: the feet hold their ground until the turn is too large, then take a step
+    if (Number.isNaN(this.plantYaw)) this.plantYaw = yaw;
+    const wrap = (a: number): number => Math.atan2(Math.sin(a), Math.cos(a));
+    const off = wrap(this.plantYaw - yaw);
+    if (this.moveW > 0.2) {
+      this.plantYaw = yaw + off * Math.exp(-12 * dt);
+      this.stepT = 1;
+    } else if (this.stepT < 1) {
+      this.stepT = Math.min(1, this.stepT + dt / 0.42);
+      if (this.stepT >= 1) this.plantYaw = yaw;
+    } else if (Math.abs(off) > 0.75) {
+      this.stepT = 0;
+      this.stepFrom = off;
+    }
+  }
+
+  /** Turn of a planted foot relative to the body. */
+  private footYaw(side: -1 | 1): number {
+    if (this.stepT < 1) {
+      // the foot on the inside of the turn goes first
+      const first = this.stepFrom < 0 === side > 0;
+      return this.stepFrom * (1 - (first ? smoothstep(0, 0.55, this.stepT) : smoothstep(0.42, 1, this.stepT)));
+    }
+    const yaw = this.yawOf(this.root.rotationQuaternion as Quaternion);
+    return Math.atan2(Math.sin(this.plantYaw - yaw), Math.cos(this.plantYaw - yaw));
+  }
+
+  /** Trunk of the clips into the pose vector (hips towards the travel direction, chest towards the aim). */
+  private gaitPose(o: Float32Array): void {
+    const g = this.gm;
+    const turned = (this.footYaw(-1) + this.footYaw(1)) * 0.5;
+    const hip = this.heading * 0.55 + turned * 0.55;
+    // no forward lean when strafing or backing up
+    const lean = lerp(1, this.backwards ? 0.15 : Math.cos(this.heading), this.moveW * (1 - clamp01(this.crouchW)));
+    const still = 1 - 0.55 * this.adsW;
+    o[P.pelX] = g[CH.pelX]!;
+    o[P.pelY] = 0.95 + g[CH.pelY]! + this.land.value * 0.03;
+    o[P.pelZ] = g[CH.pelZ]!;
+    o[P.pelRx] = g[CH.pel]! * lean;
+    o[P.pelRy] = g[CH.pel + 1]! + hip;
+    o[P.pelRz] = g[CH.pel + 2]!;
+    o[P.spRx] = g[CH.spine]! * lean;
+    o[P.spRy] = g[CH.spine + 1]! - hip * 0.5;
+    o[P.spRz] = g[CH.spine + 2]!;
+    o[P.chRx] = g[CH.chest]! * lean;
+    o[P.chRy] = g[CH.chest + 1]! * still - hip * 0.5;
+    o[P.chRz] = g[CH.chest + 2]! * still;
+    o[P.nkRx] = g[CH.neck]! * lean;
+    o[P.nkRy] = g[CH.neck + 1]! * still;
+    o[P.hdRx] = g[CH.head]! * lean;
+    o[P.hdRy] = g[CH.head + 1]! * still;
+    o[P.hdRz] = g[CH.head + 2]!;
+  }
+
+  /** Two-bone IK of the legs to the foot paths of the clips; `w` = weight over the angles of the pose. */
+  private plantLegs(w: number): void {
+    if (w < 0.001) return;
+    const rig = this.rig;
+    const g = this.gm;
+    const pel = rig.node('pelvis');
+    const pq = pel.rotationQuaternion as Quaternion;
+    Quaternion.InverseToRef(pq, this.qC);
+    const hipYaw = this.heading * 0.55;
+    const sx = Math.sin(this.heading);
+    const cz = Math.cos(this.heading);
+    for (const side of [-1, 1] as const) {
+      const s = side < 0 ? 'L' : 'R';
+      const o = side < 0 ? CH.footL : CH.footR;
+      const turn = this.footYaw(side);
+      const wide = g[o]!;
+      const along = g[o + 2]!;
+      // width across the hips, path along the travel direction; strafing feet pass in front of each other
+      const x = wide * Math.cos(hipYaw * this.moveW) + along * sx;
+      const z = -wide * Math.sin(hipYaw * this.moveW) + along * cz + side * -0.05 * Math.abs(sx) * this.moveW;
+      const lift = this.stepT < 1 ? 0.07 * Math.sin(PI * clamp01((this.stepFrom < 0 === side > 0 ? this.stepT : this.stepT - 0.42) / 0.55)) : 0;
+      const ct = Math.cos(turn);
+      const st = Math.sin(turn);
+      this.vA.set(x * ct + z * st, g[o + 1]! + Math.max(0, lift), -x * st + z * ct).subtractInPlace(pel.position);
+      this.vA.rotateByQuaternionToRef(this.qC, this.vB);
+      // knees follow the feet
+      const toe = turn + hipYaw * this.moveW + side * (0.1 + 0.12 * this.crouchW);
+      this.vC.set(Math.sin(toe), 0, Math.cos(toe)).rotateByQuaternionToRef(this.qC, this.vD);
+      const th = rig.node(`thigh${s}`);
+      const sh = rig.node(`shin${s}`);
+      const ft = rig.node(`foot${s}`);
+      const res = solveTwoBone(th.position, this.vB, this.vD, THIGH_LEN, SHIN_LEN, this.qA);
+      const q = th.rotationQuaternion as Quaternion;
+      Quaternion.SlerpToRef(q, this.qA, w, q);
+      const bend = Math.atan2((sh.rotationQuaternion as Quaternion).x, (sh.rotationQuaternion as Quaternion).w) * 2;
+      quatRotX(lerp(bend, res.bend, w), sh.rotationQuaternion as Quaternion);
+      quatRotX(lerp(bend, res.bend, w) / 2, rig.node(`knee${s}`).rotationQuaternion as Quaternion);
+      // sole parallel to the ground plus the roll of the step
+      pq.multiplyToRef(q, this.qB);
+      this.qB.multiplyInPlace(sh.rotationQuaternion as Quaternion);
+      Quaternion.InverseToRef(this.qB, this.qB);
+      Quaternion.RotationYawPitchRollToRef(toe, g[o + 3]!, 0, this.qA);
+      this.qB.multiplyToRef(this.qA, this.qA);
+      const fq = ft.rotationQuaternion as Quaternion;
+      Quaternion.SlerpToRef(fq, this.qA, w, fq);
+    }
+  }
+
+  /** Half turns of the hips and gear that lags behind the body. */
+  private updateHelpers(m: BakedSoldier): void {
+    this.bindHalf(m, 'hip', 'thigh', 'pelvis');
+    const g = this.gm;
+    const jolt = this.land.value * 0.05;
+    for (const [n, ch] of [['pack', CH.pack], ['pouch', CH.pouch]] as const) Quaternion.RotationYawPitchRollToRef(g[ch + 1]!, g[ch]! + jolt, g[ch + 2]!, this.rig.node(n).rotationQuaternion as Quaternion);
+  }
+
+  /** `helper` = halfway between the bind pose of `bone` and where it is now, so the cloth around the joint keeps its volume. */
+  private bindHalf(m: BakedSoldier, helper: string, bone: string, parent: string): void {
+    for (const s of ['L', 'R'] as const) {
+      let q = this.bindQ.get(bone + s);
+      if (!q) {
+        const up = m.bones.get(parent) as Matrix;
+        q = Quaternion.FromRotationMatrix((m.bones.get(bone + s) as Matrix).multiply(Matrix.Invert(up)).getRotationMatrix());
+        this.bindQ.set(bone + s, q);
+      }
+      Quaternion.SlerpToRef(q, this.rig.node(bone + s).rotationQuaternion as Quaternion, 0.5, this.rig.node(helper + s).rotationQuaternion as Quaternion);
     }
   }
 
