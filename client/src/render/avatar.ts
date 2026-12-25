@@ -71,7 +71,7 @@ export interface PlayerAvatarOptions {
 const enum P {
   pelX, pelY, pelZ, pelRx, pelRy, pelRz,
   spRx, spRy, spRz, chRx, chRy, chRz,
-  nkRx, nkRy, hdRx, hdRy, hdRz,
+  nkRx, nkRy, nkRz, hdRx, hdRy, hdRz,
   thLrx, thLrz, thLry, shLrx, ftLrx,
   thRrx, thRrz, thRry, shRrx, ftRrx,
   uaLrx, uaLrz, faLrx, uaRrx, uaRrz, faRrx,
@@ -79,6 +79,7 @@ const enum P {
 }
 
 const PI = Math.PI;
+const ARM_REACH = UPPER_ARM_LEN + FORE_ARM_LEN;
 
 function lerpPose(out: Float32Array, a: Float32Array, b: Float32Array, t: number): void {
   for (let i = 0; i < P.N; i++) out[i] = (a[i] as number) + ((b[i] as number) - (a[i] as number)) * t;
@@ -115,6 +116,22 @@ function gait(o: Float32Array, ph: number, amp: number, dx: number, dz: number, 
 }
 
 const IDENT_Q = Quaternion.Identity();
+
+/** Weight of a weapon hold: it swings past its mark and settles, and the turn (`r`) gets there after the hands (`p`). */
+class HoldWeight {
+  p = 0;
+  r = 0;
+  private readonly pos: Spring;
+  private readonly rot: Spring;
+  constructor(stiffness: number, damping: number) {
+    this.pos = new Spring(0, stiffness, damping);
+    this.rot = new Spring(0, stiffness * 0.62, damping);
+  }
+  step(dt: number, on: number): void {
+    this.p = clamp(this.pos.step(dt, on), -0.1, 1.1);
+    this.r = clamp(this.rot.step(dt, on), -0.1, 1.1);
+  }
+}
 
 /**
  * Works out the body of a look before it is needed (60–110 ms each, then cached), so that meeting a player for the
@@ -172,6 +189,11 @@ export class PlayerAvatar {
   private gesture: 'inspect' | 'reload' | null = null;
   private readonly kick = new Spring(0, 260, 0.55);
   private readonly land = new Spring(0, 160, 0.6);
+  private readonly gunSprint = new HoldWeight(130, 0.66);
+  private readonly gunLow = new HoldWeight(75, 0.7);
+  private readonly gunAds = new HoldWeight(420, 0.8);
+  /** How far back along the weapon the support hand holds it (m), for arms that do not reach the grip. */
+  private support = 0;
   private wasAir = false;
   private slideKick = 0;
   // legs (Blender clips): travel direction relative to the hips, feet planted while turning on the spot
@@ -198,6 +220,7 @@ export class PlayerAvatar {
   private readonly mA = new Matrix();
   private readonly mB = new Matrix();
   private readonly mC = new Matrix();
+  private readonly mD = new Matrix();
   private readonly vA = new Vector3();
   private readonly vB = new Vector3();
   private readonly vC = new Vector3();
@@ -671,7 +694,7 @@ export class PlayerAvatar {
     setRot('pelvis', pose[P.pelRx] as number, pose[P.pelRy] as number, pose[P.pelRz] as number);
     setRot('spine', pose[P.spRx] as number, pose[P.spRy] as number, pose[P.spRz] as number);
     setRot('chest', pose[P.chRx] as number, pose[P.chRy] as number, pose[P.chRz] as number);
-    setRot('neck', pose[P.nkRx] as number, pose[P.nkRy] as number, 0);
+    setRot('neck', pose[P.nkRx] as number, pose[P.nkRy] as number, pose[P.nkRz] as number);
     setRot('head', pose[P.hdRx] as number, pose[P.hdRy] as number, pose[P.hdRz] as number);
     setRot('thighL', pose[P.thLrx] as number, pose[P.thLry] as number, pose[P.thLrz] as number);
     setRot('shinL', pose[P.shLrx] as number, 0, 0);
@@ -699,7 +722,7 @@ export class PlayerAvatar {
 
     // ---------------------------------------------------------------- arms
     if (ikW > 0.5 && this.weapon) {
-      this.solveArms();
+      this.solveArms(dt);
     } else {
       setRot('upperArmL', pose[P.uaLrx] as number, 0, pose[P.uaLrz] as number);
       setRot('foreArmL', pose[P.faLrx] as number, 0, 0);
@@ -734,7 +757,7 @@ export class PlayerAvatar {
     const run = smoothstep(2.2, 4.2, v) * (1 - 0.6 * Math.abs(Math.sin(this.heading)));
     const spr = Math.max(this.sprintW * smoothstep(4.6, 6, v), smoothstep(5.6, 6.8, v));
     const w = [(1 - cr) * (1 - run), (1 - cr) * run * (1 - spr), (1 - cr) * run * spr, cr] as const;
-    const set = [c.andar, c.correr, c.esprintar, c.agachado] as const;
+    const set = [c.Soldier_Walk, c.Soldier_Run, c.Soldier_Sprint, c.Soldier_Crouch_Walk] as const;
     let stride = 0;
     let ref = 0;
     for (let i = 0; i < 4; i++) {
@@ -749,8 +772,8 @@ export class PlayerAvatar {
     this.gm.fill(0);
     if (this.moveW > 0) for (let i = 0; i < 4; i++) if (w[i]! > 0.001) sampleClip(set[i]!, u, w[i]!, this.gm);
     this.gi.fill(0);
-    if (cr < 0.999) sampleClip(c.reposo, this.time / c.reposo.seconds, 1 - cr, this.gi);
-    if (cr > 0.001) sampleClip(c.cuclillas, this.time / c.cuclillas.seconds, cr, this.gi);
+    if (cr < 0.999) sampleClip(c.Soldier_Idle, this.time / c.Soldier_Idle.seconds, 1 - cr, this.gi);
+    if (cr > 0.001) sampleClip(c.Soldier_Crouch_Idle, this.time / c.Soldier_Crouch_Idle.seconds, cr, this.gi);
     for (const f of [CH.footL, CH.footR]) this.gm[f + 2]! *= short;
     for (let i = 0; i < CH.N; i++) this.gm[i] = lerp(this.gi[i]!, this.gm[i]!, this.moveW);
 
@@ -772,6 +795,7 @@ export class PlayerAvatar {
 
   /** Turn of a planted foot relative to the body. */
   private footYaw(side: -1 | 1): number {
+    if (Number.isNaN(this.plantYaw)) return 0; // first seen lying down: the feet have not been planted yet
     if (this.stepT < 1) {
       // the foot on the inside of the turn goes first
       const first = this.stepFrom < 0 === side > 0;
@@ -788,7 +812,9 @@ export class PlayerAvatar {
     const hip = this.heading * 0.55 + turned * 0.55;
     // no forward lean when strafing or backing up
     const lean = lerp(1, this.backwards ? 0.15 : Math.cos(this.heading), this.moveW * (1 - clamp01(this.crouchW)));
+    // aiming calms the sway, not the bladed stance around which it happens
     const still = 1 - 0.55 * this.adsW;
+    const calm = (ch: number, k: number): number => lerp(g[CH.mid + k]!, g[ch + 1]!, still);
     o[P.pelX] = g[CH.pelX]!;
     o[P.pelY] = 0.95 + g[CH.pelY]! + this.land.value * 0.03;
     o[P.pelZ] = g[CH.pelZ]!;
@@ -799,12 +825,13 @@ export class PlayerAvatar {
     o[P.spRy] = g[CH.spine + 1]! - hip * 0.5;
     o[P.spRz] = g[CH.spine + 2]!;
     o[P.chRx] = g[CH.chest]! * lean;
-    o[P.chRy] = g[CH.chest + 1]! * still - hip * 0.5;
+    o[P.chRy] = calm(CH.chest, 0) - hip * 0.5;
     o[P.chRz] = g[CH.chest + 2]! * still;
     o[P.nkRx] = g[CH.neck]! * lean;
-    o[P.nkRy] = g[CH.neck + 1]! * still;
+    o[P.nkRy] = calm(CH.neck, 1);
+    o[P.nkRz] = g[CH.neck + 2]! * still;
     o[P.hdRx] = g[CH.head]! * lean;
-    o[P.hdRy] = g[CH.head + 1]! * still;
+    o[P.hdRy] = calm(CH.head, 2);
     o[P.hdRz] = g[CH.head + 2]!;
   }
 
@@ -890,9 +917,15 @@ export class PlayerAvatar {
     if (!w || this.deathT >= 0) return;
 
     // hold offsets in aim space: hip / ads / low ready / sprint / reload / inspect
-    const ads = this.adsW;
-    const low = Math.max(this.lowW, this.proneW > 0.5 ? 0 : 0) * (1 - ads);
-    const spr = this.sprintW * (1 - ads);
+    this.gunAds.step(dt, st.ads && !st.sprinting ? 1 : 0);
+    this.gunLow.step(dt, st.lowReady ?? 0);
+    this.gunSprint.step(dt, st.sprinting && st.speed > 0.3 && st.stance === 0 && !st.sliding ? 1 : 0);
+    const ads = this.gunAds.p;
+    const adsR = Math.min(1, this.gunAds.r);
+    const low = this.gunLow.p * (1 - ads);
+    const lowR = this.gunLow.r * (1 - adsR);
+    const spr = this.gunSprint.p * (1 - ads);
+    const sprR = this.gunSprint.r * (1 - adsR);
     const rel = this.reloadW;
     let x: number, y: number, z: number, rx: number, ry: number, rz: number;
     if (handgun) {
@@ -905,30 +938,30 @@ export class PlayerAvatar {
       x = lerp(x, -0.02, low);
       y = lerp(y, -0.22, low);
       z = lerp(z, 0.22, low);
-      rx = lerp(rx, 0.7, low);
+      rx = lerp(rx, 0.7, lowR);
       x = lerp(x, -0.04, spr);
       y = lerp(y, -0.1, spr);
       z = lerp(z, 0.16, spr);
-      rx = lerp(rx, -0.85, spr);
+      rx = lerp(rx, -0.85, sprR);
     } else {
       x = lerp(0.0, -0.075, ads);
       y = lerp(-0.025, 0.035, ads);
       z = lerp(0.0, 0.01, ads);
-      rx = lerp(0.07, 0, ads);
-      ry = lerp(-0.03, 0, ads);
-      rz = lerp(0.04, 0, ads);
+      rx = lerp(0.07, 0, adsR);
+      ry = lerp(-0.03, 0, adsR);
+      rz = lerp(0.04, 0, adsR);
       x = lerp(x, -0.04, low);
       y = lerp(y, -0.07, low);
       z = lerp(z, 0.07, low);
-      rx = lerp(rx, 0.62, low);
-      ry = lerp(ry, -0.32, low);
-      rz = lerp(rz, 0.12, low);
+      rx = lerp(rx, 0.62, lowR);
+      ry = lerp(ry, -0.32, lowR);
+      rz = lerp(rz, 0.12, lowR);
       x = lerp(x, -0.09, spr);
       y = lerp(y, -0.08, spr);
       z = lerp(z, 0.1, spr);
-      rx = lerp(rx, 0.75, spr);
-      ry = lerp(ry, -0.75, spr);
-      rz = lerp(rz, 0.55, spr);
+      rx = lerp(rx, 0.75, sprR);
+      ry = lerp(ry, -0.75, sprR);
+      rz = lerp(rz, 0.55, sprR);
     }
     // reload tilt
     x += -0.05 * rel;
@@ -947,25 +980,60 @@ export class PlayerAvatar {
       rz += 0.5 * turn - 1.6 * flip;
       rx += -0.15 * turn;
     }
-    // walking bob + breathing + recoil
-    const ampN = clamp01(this.spd / 5.2) * (1 - ads * 0.6);
-    y += Math.sin(this.phase * 2) * 0.008 * ampN + Math.sin(this.time * 1.7) * 0.003;
+    // steps and breathing: from the clips, or plain sines without them (procedural body, prone)
+    const clip = this.model ? (1 - this.proneW) : 0;
+    const ampN = clamp01(this.spd / 5.2) * (1 - ads * 0.6) * (1 - clip);
+    y += Math.sin(this.phase * 2) * 0.008 * ampN + Math.sin(this.time * 1.7) * 0.003 * (1 - clip);
     x += Math.sin(this.phase) * 0.008 * ampN;
+    const g = this.gm;
+    const sway = clip * (1 - 0.7 * clamp01(ads)) * (1 - 0.5 * rel);
+    x += g[CH.gunPos]! * sway;
+    y += g[CH.gunPos + 1]! * sway;
+    z += g[CH.gunPos + 2]! * sway;
+    // recoil
     z -= this.kick.value * 0.012;
     rx -= this.kick.value * 0.025;
     this.holder.position.set(x, y, z);
-    Quaternion.RotationYawPitchRollToRef(ry, rx, rz, this.holder.rotationQuaternion as Quaternion);
+    Quaternion.RotationYawPitchRollToRef(ry, rx, rz, this.qA);
+    // aiming, the muzzle points exactly where the player looks
+    const turn = clip * (1 - clamp01(adsR)) * (1 - 0.5 * rel);
+    Quaternion.RotationYawPitchRollToRef(g[CH.gunRot + 1]! * turn, g[CH.gunRot]! * turn, g[CH.gunRot + 2]! * turn, this.qB);
+    this.qB.multiplyToRef(this.qA, this.holder.rotationQuaternion as Quaternion);
+    this.keepInReach(w);
 
     // magazine + action animation
     const rt = this.gesture === 'reload' && this.gestureT >= 0 ? this.gestureT : this.reloadT;
     const magOut = rel > 0.01 ? window01(rt, 0.12, 0.3, 0.58, 0.76) : 0;
     w.setMagOffset(-0.02 * magOut, -0.2 * magOut, 0.03 * magOut, 0.5 * magOut, 0);
     if (w.actionKind === 'slide') w.setActionT(this.slideKick);
-    void dt;
+  }
+
+  /** Brings the weapon closer when the right arm would not reach its grip; its direction does not change. */
+  private keepInReach(w: WeaponMesh): void {
+    this.aimNode.computeWorldMatrix(true);
+    this.holder.computeWorldMatrix(true);
+    w.gripR.position.addToRef(w.root.position, this.vA);
+    Vector3.TransformCoordinatesToRef(this.vA, this.holder.getWorldMatrix(), this.vB);
+    Vector3.TransformCoordinatesToRef(this.rig.node('upperArmR').position, this.rig.node('chest').getWorldMatrix(), this.vC);
+    this.vC.subtractInPlace(this.vB);
+    const over = this.vC.length() - ARM_REACH * 0.985;
+    if (over > 0) this.aimNode.position.addInPlace(this.vC.normalize().scaleInPlace(over));
+  }
+
+  /** Slides the support hand back along the weapon (`back`: unit vector, chest space) until the arm reaches `at`. */
+  private holdSupport(at: Vector3, shoulder: Vector3, back: Vector3, max: number, dt: number): void {
+    at.subtractToRef(shoulder, this.vA);
+    const b = Vector3.Dot(this.vA, back);
+    const need = (reach: number): number => {
+      const c = this.vA.lengthSquared() - reach * reach;
+      return c <= 0 ? 0 : clamp(b * b > c ? -b - Math.sqrt(b * b - c) : -b, 0, max);
+    };
+    // settles with some bend to spare, so that the steps do not drag the hand to and fro; never lets go
+    this.support = Math.max(damp(this.support, need(ARM_REACH * 0.96), 3, dt), need(ARM_REACH * 0.998));
   }
 
   /** Two-bone IK of both arms to the weapon hand anchors (support hand blends to the magazine while reloading). */
-  private solveArms(): void {
+  private solveArms(dt: number): void {
     const w = this.weapon as WeaponMesh;
     const rig = this.rig;
     const chest = rig.node('chest');
@@ -986,7 +1054,17 @@ export class PlayerAvatar {
       // target anchor world matrix (blend support hand to the magazine)
       const a1 = side > 0 ? w.gripR : w.gripL;
       a1.computeWorldMatrix(true);
-      const wm1 = a1.getWorldMatrix();
+      const wm1 = this.mD.copyFrom(a1.getWorldMatrix());
+      if (side < 0) {
+        const root = w.root.getWorldMatrix();
+        wm1.getTranslationToRef(this.vB);
+        Vector3.TransformCoordinatesToRef(this.vB, this.mA, this.vC);
+        Vector3.TransformNormalFromFloatsToRef(0, 0, -1, root, this.vB);
+        Vector3.TransformNormalToRef(this.vB, this.mA, this.vD);
+        this.holdSupport(this.vC, ua.position, this.vD, Math.max(0, w.gripL.position.z - w.gripR.position.z - 0.12), dt);
+        wm1.getTranslationToRef(this.vC);
+        wm1.setTranslation(this.vC.addInPlace(this.vB.scaleInPlace(this.support)));
+      }
       if (side < 0 && magW > 0.001) {
         w.magazine.computeWorldMatrix(true);
         w.magHand.computeWorldMatrix(true);

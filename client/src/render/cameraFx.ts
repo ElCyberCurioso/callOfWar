@@ -19,6 +19,8 @@
  * clockwise (Babylon rotation.z).
  */
 
+import { StepClock } from './stepClock';
+
 const DEG = Math.PI / 180;
 
 /** Deterministic PRNG (mulberry32). */
@@ -283,9 +285,11 @@ export interface HeadBobInput {
   sprinting: boolean;
   crouched: boolean;
   adsT: number;
+  /** The simulation put a foot down since the last frame. */
+  stepped?: boolean;
 }
 
-/** Distance-driven head bob (vertical double-frequency + lateral sway + slight roll). Off with reduce motion. */
+/** Head bob: lowest just after each heel strike, with the weight moving from foot to foot. Off with reduce motion. */
 export class HeadBob {
   reduceMotion = false;
   amplitude = 1;
@@ -293,20 +297,23 @@ export class HeadBob {
   y = 0;
   roll = 0;
   pitch = 0;
-  private phase = 0;
+  private readonly steps = new StepClock();
   private w = 0;
 
   update(dtMs: number, s: HeadBobInput): void {
     const dt = Math.max(0, dtMs) / 1000;
-    const stride = s.sprinting ? 2.5 : s.crouched ? 1.25 : 1.6;
-    if (s.grounded) this.phase = (this.phase + (s.speed * dt * Math.PI * 2) / stride) % (Math.PI * 4);
+    if (s.stepped) this.steps.strike();
+    if (s.grounded) this.steps.update(dt, s.speed, s.sprinting, s.crouched ? 1 : 0);
     const target = this.reduceMotion || !s.grounded ? 0 : Math.min(1, s.speed / 5.2) * (1 - 0.75 * s.adsT) * this.amplitude;
     this.w += (target - this.w) * (1 - Math.exp(-9 * dt));
     const k = s.sprinting ? 1.5 : s.crouched ? 0.6 : 1;
-    this.y = Math.abs(Math.sin(this.phase)) * -0.03 * this.w * k + 0.015 * this.w * k;
-    this.x = Math.sin(this.phase * 0.5) * 0.018 * this.w * k;
-    this.roll = Math.sin(this.phase * 0.5) * 0.35 * DEG * this.w * k;
-    this.pitch = Math.sin(this.phase) * 0.2 * DEG * this.w * k;
+    const a = this.steps.phase * Math.PI;
+    // the body drops fast onto the foot and is pushed back up slowly
+    const c = 2 * a - 0.8;
+    this.y = -0.015 * Math.cos(c + 0.35 * Math.sin(c)) * this.w * k;
+    this.x = -Math.sin(a + 0.3) * 0.018 * this.w * k;
+    this.roll = Math.sin(a) * 0.35 * DEG * this.w * k;
+    this.pitch = -Math.cos(c - 0.6) * 0.2 * DEG * this.w * k;
   }
 }
 
@@ -379,6 +386,8 @@ export interface CameraFxInput extends FovInput {
   speed: number;
   grounded: boolean;
   crouched: boolean;
+  /** The simulation put a foot down since the last frame. */
+  stepped?: boolean;
 }
 
 export interface CameraFxOutput {
@@ -434,7 +443,7 @@ export class CameraFx {
     this.recoil.update(dtMs);
     this.flinch.update(dtMs);
     this.landing.update(dtMs);
-    this.bob.update(dtMs, { speed: s.speed, grounded: s.grounded, sprinting: s.sprinting, crouched: s.crouched, adsT: s.adsT });
+    this.bob.update(dtMs, { speed: s.speed, grounded: s.grounded, sprinting: s.sprinting, crouched: s.crouched, adsT: s.adsT, stepped: s.stepped });
     const o = this.out;
     o.fovDeg = this.fov.update(dtMs, s);
     o.pitch = sh.pitch + this.recoil.pitch + this.flinch.pitch + this.landing.pitch + this.bob.pitch;

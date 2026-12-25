@@ -298,6 +298,11 @@ export function moveHull(s: MoveState, outMin: Vec3, outMax: Vec3): void {
   outMax.z = s.pos.z + PLAYER_RADIUS;
 }
 
+/** Metros entre dos pisadas según la marcha. */
+export function stepLength(base: number, sprinting: boolean, stance: number): number {
+  return base * (sprinting ? 1.2 : stance === 0 ? 1 : stance === 1 ? 0.75 : 0.5);
+}
+
 /** Velocidad vertical inicial del salto (con gravedad base: gravityMult < 1 → saltos más altos). */
 export function jumpVelocity(p: MoveParams): number {
   return Math.sqrt(2 * p.gravity * p.jumpHeight);
@@ -514,7 +519,7 @@ export function stepMove(
     const moved = Math.sqrt(mx * mx + mz * mz);
     if (moved > 0) {
       s.stepAccum += moved;
-      const stride = p.footstepStride * (s.sprinting ? 1.2 : s.stance === 0 ? 1 : s.stance === 1 ? 0.75 : 0.5);
+      const stride = stepLength(p.footstepStride, s.sprinting, s.stance);
       if (s.stepAccum >= stride) {
         s.stepAccum = s.stepAccum >= 2 * stride ? 0 : s.stepAccum - stride;
         ev.footstep = s.lastSurface;

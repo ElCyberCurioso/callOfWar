@@ -8,6 +8,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 - **Modelos y animaciones de Blender** ([docs/BLENDER.md](docs/BLENDER.md)): soldado con esqueleto, IK y ciclos de movimiento; fusil AX-14 por
   piezas; brazos en primera persona; respiración, disparo y recargas (el cargador cae por su peso, el cierre queda atrás y se suelta de un
   manotazo) con el sonido en el instante de cada gesto; muros, barreras, cajas, sacos y escombros. Las colisiones no cambian.
+- **Animación con peso** ([docs/BLENDER.md](docs/BLENDER.md)): rehechas las de primera persona (reposo, andar, esprint, apuntar, disparo y las dos
+  recargas) y dos inspecciones nuevas, recámara y cargador; inercia, rebote y golpes, sin claves lineales. El arma, la cámara y el sonido
+  comparten el mismo paso. Inspeccionar dura 4,4 s (antes 2,6). En tercera persona, el soldado anda, corre, esprinta y se agacha sin que
+  resbalen las botas, y la mano izquierda ya no flota lejos del arma.
 - **Acabado realista** ([docs/VISUALS.md](docs/VISUALS.md)): 16 texturas escaneadas CC0, luz indirecta calculada al cargar, exposición
   automática, gradación de «cámara de combate» (ajuste nuevo), desenfoque leve al apuntar, sombras de contacto en ultra; suciedad, desgaste,
   calcomanías, escombros, vegetación con viento, humo y polvo; armas, soldados y brazos rehechos.

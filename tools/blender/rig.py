@@ -85,6 +85,7 @@ def armature():
     for b in d.bones:
         (dfm if b.use_deform else ctl).assign(b)
         b.color.palette = 'THEME04' if b.use_deform else 'THEME01'
+    d.bones['ctrl_arma'].use_deform = True      # sin pesos: solo para que el exportador se lleve su movimiento
     d.display_type = 'OCTAHEDRAL'
     o.show_in_front = True
     return o

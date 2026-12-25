@@ -1,4 +1,4 @@
-"""Hoja de fotogramas de una acción: -- accion=correr png=salida.png [yaw=1.57] [n=8]"""
+"""Hoja de fotogramas de una acción: -- accion=Soldier_Run png=salida.png [yaw=1.57] [n=8]"""
 import math
 import os
 import sys

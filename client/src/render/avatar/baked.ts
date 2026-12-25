@@ -3,7 +3,7 @@
  * game mesh, skinned in A-pose, and its locomotion clips.
  *
  * The clips are not played bone by bone. They are resampled by gait phase into what the avatar needs to stay
- * responsive: the motion of pelvis, trunk, head and loose gear, and the path of each foot over the ground. The avatar
+ * responsive: the motion of pelvis, trunk, head, weapon and loose gear, and the path of each foot over the ground. The avatar
  * then solves the legs with IK, so the same run works forwards, sideways and backwards without the feet sliding.
  */
 import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
@@ -25,7 +25,11 @@ export const CH = {
   pel: 3, spine: 6, chest: 9, neck: 12, head: 15, pack: 18, pouch: 21,
   /** Ankle position and pitch (+ = heel up) of each foot: L then R. */
   footL: 24, footR: 28,
-  N: 32,
+  /** Weapon against its hold pose, in body axes: offset from the shoulder pocket and turn about it. */
+  gunPos: 32, gunRot: 35,
+  /** Mean yaw of chest, neck and head (constant in a clip): the bladed stance, which is not part of the sway. */
+  mid: 38,
+  N: 41,
 } as const;
 
 export interface GaitClip {
@@ -40,7 +44,8 @@ export interface GaitClip {
   data: Float32Array;
 }
 
-export type ClipName = 'reposo' | 'cuclillas' | 'andar' | 'correr' | 'esprintar' | 'agachado';
+export const CLIP_NAMES = ['Soldier_Idle', 'Soldier_Crouch_Idle', 'Soldier_Walk', 'Soldier_Run', 'Soldier_Sprint', 'Soldier_Crouch_Walk'] as const;
+export type ClipName = (typeof CLIP_NAMES)[number];
 export type GaitClips = Record<ClipName, GaitClip>;
 
 export interface BakedSoldier {
@@ -51,7 +56,8 @@ export interface BakedSoldier {
 
 const TRUNK = [['pelvis', CH.pel], ['spine', CH.spine], ['chest', CH.chest], ['neck', CH.neck], ['head', CH.head], ['pack', CH.pack], ['pouch', CH.pouch]] as const;
 const PARENT: Record<string, string | undefined> = { spine: 'pelvis', chest: 'spine', neck: 'chest', head: 'neck', pack: 'chest', pouch: 'pelvis' };
-const FRAMES = 32;
+/** Control bone that carries the weapon: animated, but no vertex follows it. */
+const GUN = 'ctrl_arma';
 
 const done = new WeakMap<GlbDoc, BakedSoldier>();
 
@@ -96,7 +102,7 @@ export function bindFrames(doc: GlbDoc): { bones: Map<string, Matrix>; scale: nu
   const bones = new Map<string, Matrix>();
   const back = new Vector3(0, 0, -1);
   const front = new Vector3(0, 0, 1);
-  for (const n of ['pelvis', 'spine', 'chest', 'neck', 'head', 'pack', 'pouch', 'footL', 'footR']) bones.set(n, Matrix.Translation(at(n).x, at(n).y, at(n).z));
+  for (const n of ['pelvis', 'spine', 'chest', 'neck', 'head', 'pack', 'pouch', 'footL', 'footR', GUN]) bones.set(n, Matrix.Translation(at(n).x, at(n).y, at(n).z));
   for (const s of ['L', 'R']) {
     const seg = (a: string, b: string): Vector3 => at(b + s).subtract(at(a + s));
     // the elbows of the solver point along +Z of the arm: backwards in the A-pose
@@ -112,6 +118,8 @@ export function bindFrames(doc: GlbDoc): { bones: Map<string, Matrix>; scale: nu
 }
 
 // ====================================================================== clips
+
+const rotated = (v: Vector3, q: Quaternion): Vector3 => v.rotateByQuaternionToRef(q, new Vector3());
 
 export function trackSampler(tracks: readonly GlbTrack[], node: string, path: GlbTrack['path'], rest: readonly number[]): (t: number, out: number[]) => void {
   const tr = tracks.find((k) => k.node === node && k.path === path);
@@ -144,7 +152,7 @@ export function resample(doc: GlbDoc, name: string, meta: { stride: number; spee
   if (!tracks) throw new Error(`soldier.glb: clip ${name} missing`);
   const seconds = Math.max(...tracks.map((t) => t.times[t.times.length - 1] ?? 0));
   const idx = new Map(doc.nodes.map((n, i) => [n.name, i]));
-  const want = ['pelvis', 'spine', 'chest', 'neck', 'head', 'pack', 'pouch', 'thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR'];
+  const want = ['pelvis', 'spine', 'chest', 'neck', 'head', 'pack', 'pouch', 'thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR', GUN];
   const chain: number[] = [];
   const add = (i: number): void => {
     if (i < 0 || chain.includes(i)) return;
@@ -157,6 +165,7 @@ export function resample(doc: GlbDoc, name: string, meta: { stride: number; spee
     return { i, n, r: trackSampler(tracks, n.name, 'rotation', n.r), t: trackSampler(tracks, n.name, 'translation', n.t) };
   });
   const { bones, scale } = bindFrames(doc);
+  const gunRest = (bones.get(GUN) as Matrix).getTranslation();
   // bind orientation of each Blender bone, from its inverse bind matrix
   const bind = new Map<string, Quaternion>();
   doc.joints.forEach((jn, i) => {
@@ -164,7 +173,9 @@ export function resample(doc: GlbDoc, name: string, meta: { stride: number; spee
     bind.set(jn, Quaternion.FromRotationMatrix(m.getRotationMatrix().transpose()));
   });
 
-  const out = new Float32Array(FRAMES * CH.N);
+  // the frames of Blender themselves: between two of them the joints turn, and the boot would leave the ground by millimetres
+  const frames = Math.round(seconds * (seconds > 2 ? 10 : 60));
+  const out = new Float32Array(frames * CH.N);
   const world = new Map<number, Matrix>();
   const q = [0, 0, 0, 1];
   const p = [0, 0, 0];
@@ -173,8 +184,9 @@ export function resample(doc: GlbDoc, name: string, meta: { stride: number; spee
     const g = Quaternion.FromRotationMatrix((world.get(idx.get(w)!) as Matrix).getRotationMatrix());
     return g.multiply(Quaternion.Inverse(bind.get(w) as Quaternion));
   };
-  for (let f = 0; f < FRAMES; f++) {
-    const t = (f / FRAMES) * seconds;
+  const gunQ: Quaternion[] = [];
+  for (let f = 0; f < frames; f++) {
+    const t = (f / frames) * seconds;
     for (const c of read) {
       c.r(t, q);
       c.t(t, p);
@@ -205,8 +217,33 @@ export function resample(doc: GlbDoc, name: string, meta: { stride: number; spee
       out[o + ch + 2] = a.z;
       out[o + ch + 3] = delta(w).toEulerAngles().x;
     }
+    // shoulder pocket: the bind position of the weapon control, carried by the chest
+    const pocket = at(GUN).subtract(at('chest').add(rotated(gunRest.subtract((bones.get('chest') as Matrix).getTranslation()), d.get('chest') as Quaternion)));
+    out.set([pocket.x, pocket.y, pocket.z], o + CH.gunPos);
+    const g = delta(GUN);
+    if (f && Quaternion.Dot(g, gunQ[0]!) < 0) g.scaleInPlace(-1);
+    gunQ.push(g);
   }
-  return { ...meta, seconds, frames: FRAMES, data: out };
+  // the hold pose itself is up to the game: only what the weapon departs from its average counts
+  const mean = new Quaternion(0, 0, 0, 0);
+  for (const g of gunQ) mean.addInPlace(g);
+  const hold = Quaternion.Inverse(mean.normalize());
+  gunQ.forEach((g, f) => {
+    const e = g.multiply(hold).toEulerAngles();
+    out.set([e.x, e.y, e.z], f * CH.N + CH.gunRot);
+  });
+  const average = (ch: number): number => {
+    let s = 0;
+    for (let f = 0; f < frames; f++) s += out[f * CH.N + ch]!;
+    return s / frames;
+  };
+  const gun = [0, 1, 2].map((k) => average(CH.gunPos + k));
+  const mid = [CH.chest, CH.neck, CH.head].map((ch) => average(ch + 1));
+  for (let f = 0; f < frames; f++) {
+    gun.forEach((v, k) => (out[f * CH.N + CH.gunPos + k]! -= v));
+    out.set(mid, f * CH.N + CH.mid);
+  }
+  return { ...meta, seconds, frames, data: out };
 }
 
 /** Adds `w` × the sample of `clip` at `phase` (in cycles) to `out`. */
@@ -226,12 +263,13 @@ export function sampleClip(clip: GaitClip, phase: number, w: number, out: Float3
 export function convertSoldier(doc: GlbDoc, order: readonly string[]): BakedSoldier {
   const { bones, scale } = bindFrames(doc);
   const remap = doc.joints.map((n) => {
+    if (n === GUN) return 0;
     const i = order.indexOf(n);
     if (i < 0) throw new Error(`soldier.glb: unknown bone ${n}`);
     return i;
   });
   const meta = (doc.extras.clips ?? {}) as Record<string, { stride: number; speed: number } | undefined>;
-  const clip = (n: string): GaitClip => resample(doc, n, meta[n] ?? { stride: 0, speed: 0 });
+  const clips = Object.fromEntries(CLIP_NAMES.map((n) => [n, resample(doc, n, meta[n] ?? { stride: 0, speed: 0 })])) as GaitClips;
 
   const parts = (look: ResolvedLook, lod: 0 | 1): { key: AvatarMatKey; data: SkinData }[] => {
     const groups = ['cuerpo', 'cara'];
@@ -289,9 +327,5 @@ export function convertSoldier(doc: GlbDoc, order: readonly string[]): BakedSold
     }
     return out;
   };
-  return {
-    parts,
-    bones,
-    clips: { reposo: clip('reposo'), cuclillas: clip('cuclillas'), andar: clip('andar'), correr: clip('correr'), esprintar: clip('esprintar'), agachado: clip('agachado') },
-  };
+  return { parts, bones, clips };
 }

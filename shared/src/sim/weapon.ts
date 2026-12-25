@@ -17,7 +17,7 @@ export const WEAPON_TUNING = {
   /** Bloqueo de disparo tras golpe cuerpo a cuerpo. */
   meleeMs: 350,
   meleeCooldownMs: 700,
-  inspectMs: 2600,
+  inspectMs: 4400,
   /** Fracción de la recarga en la que la munición entra en el cargador (cancelar después conserva la munición). */
   reloadCommitFrac: 0.8,
   /** Ventana para recordar un clic semi/cerrojo/ráfaga hecho justo antes de que termine el enfriamiento. */

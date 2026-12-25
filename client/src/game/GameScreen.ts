@@ -1045,7 +1045,7 @@ export class GameScreen {
     const adsInfo = this.vm.getAdsInfo();
     const fxo = this.camFx.update(dtMs, {
       adsT: w.adsT, adsZoom: lo ? lo.stats[w.active].adsZoom : 1, opticZoom: adsInfo.opticZoom ?? undefined,
-      sprinting: move.sprinting, speed: hs, grounded: move.onGround, crouched: move.stance !== 0,
+      sprinting: move.sprinting, speed: hs, grounded: move.onGround, crouched: move.stance !== 0, stepped: this.feedback.stepped,
     });
     const cam = this.camera;
     const taken = this.cameraOverride?.(cam, dtMs, this) ?? false;
@@ -1085,6 +1085,8 @@ export class GameScreen {
     v.airborne = !move.onGround;
     v.landed = this.feedback.landedSpeed;
     this.feedback.landedSpeed = 0;
+    v.stepped = this.feedback.stepped;
+    this.feedback.stepped = false;
     v.reloadT = w.reloadLeftMs > 0 ? 1 - w.reloadLeftMs / Math.max(1, w.reloadTotalMs) : null;
     v.reloadEmpty = w.reloadEmpty;
     v.dry = w.ammo[w.active] === 0;

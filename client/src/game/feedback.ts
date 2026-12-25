@@ -69,6 +69,14 @@ const CASING_EVERY_MS = 110;
 /** El cerrojo manual tarda en sacar la vaina (s). */
 const BOLT_EJECT_S = 0.45;
 
+const CUES: Partial<Record<FpCue, { key: SoundKey; volume: number; shake?: number }>> = {
+  magOut: { key: 'reload_mag_out', volume: 0.9 },
+  magIn: { key: 'reload_mag_in', volume: 0.9 },
+  slap: { key: 'inspect_metal', volume: 0.7, shake: 0.2 },
+  pull: { key: 'reload_bolt_pull', volume: 0.7 },
+  bolt: { key: 'reload_bolt_release', volume: 0.85, shake: 0.32 },
+};
+
 export class Feedback {
   private readonly ray: RayHit = { dist: 0, point: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 1, z: 0 }, boxIndex: -1, surface: 'concrete' };
   private readonly eye: Vec3 = { x: 0, y: 0, z: 0 };
@@ -80,6 +88,8 @@ export class Feedback {
   meleeTotal = 1;
   throwAt = -Infinity;
   landedSpeed = 0;
+  /** Se ha plantado un pie propio desde el último fotograma (vaivén del arma y de la cabeza). */
+  stepped = false;
   private lastLowAmmoAt = 0;
   private lastAds = 0;
   private aiming = false;
@@ -132,9 +142,12 @@ export class Feedback {
 
   // ===================================================================== predicho (paso local)
 
-  /** Marks of the first-person reload clip. */
+  /** Marcas de los clips en primera persona: la palmada y el cierre al golpear también llegan a la cámara. */
   reloadCue(cue: FpCue): void {
-    this.play2D(cue === 'magOut' ? 'reload_mag_out' : cue === 'magIn' ? 'reload_mag_in' : 'reload_bolt_release', cue === 'bolt' ? 0.85 : 0.9);
+    const c = CUES[cue];
+    if (!c) return;
+    this.play2D(c.key, c.volume);
+    if (c.shake) this.g.camFx.shake.add(c.shake);
   }
 
   onLocalStep(res: StepResult): void {
@@ -174,6 +187,7 @@ export class Feedback {
       this.play2D(m.fallSpeed > 8 ? 'land_hard' : 'land_soft', landVolume(m.fallSpeed) * quiet);
     }
     if (m.footstep) {
+      this.stepped = true;
       const a = g.audio();
       a?.playFootstep(m.footstep, move.pos, { self: true, gait: move.sprinting ? 'sprint' : move.stance === 0 ? 'walk' : 'stealth', volumeMult: quiet });
     }

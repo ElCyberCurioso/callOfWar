@@ -304,7 +304,36 @@ def arg(name, default=None):
     return default
 
 
+def tidy(root):
+    """Rutas relativas a la carpeta del .blend: el fichero no lleva dentro las carpetas de quien lo generó."""
+    def rel(p):
+        if not p or p.startswith('//') or p.startswith('<'):
+            return p
+        try:
+            return '//' + os.path.relpath(p, root).replace('\\', '/')
+        except ValueError:      # otra unidad
+            return '//' + os.path.basename(p)
+    d = bpy.data
+    for im in d.images:
+        if im.filepath_raw != rel(im.filepath_raw):
+            im.filepath_raw = rel(im.filepath_raw)
+        for k in im.packed_files:
+            k.filepath = rel(k.filepath)
+    for x in [*d.libraries, *d.sounds, *d.fonts, *d.movieclips, *d.cache_files, *d.texts]:
+        if x.filepath != rel(x.filepath):
+            x.filepath = rel(x.filepath)
+    for s in d.scenes:
+        s.render.filepath = '//'
+    for s in d.screens:
+        for a in s.areas:
+            for sp in a.spaces:
+                if sp.type == 'FILE_BROWSER' and sp.params:
+                    sp.params.directory = b'/' * 1000      # el campo es fijo: hay que pisar entera la ruta anterior
+                    sp.params.directory = b'//'
+
+
 def save(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     bpy.context.preferences.filepaths.save_version = 0
-    bpy.ops.wm.save_as_mainfile(filepath=path, compress=True)
+    tidy(os.path.dirname(os.path.abspath(path)))
+    bpy.ops.wm.save_as_mainfile(filepath=path, compress=True, relative_remap=False)

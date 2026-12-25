@@ -10,6 +10,7 @@ import { MAP as range } from '@zf/shared/maps/range';
 import { MAP as skyline } from '@zf/shared/maps/skyline';
 import { MAP as terminal09 } from '@zf/shared/maps/terminal09';
 import { MAP as whiteout } from '@zf/shared/maps/whiteout';
+import { WEAPON_TUNING } from '@zf/shared/sim/weapon';
 import { parseGlb, type GlbDoc } from '../engine/glb';
 import { FP, fpClips, sampleFp, type FpClip } from './fpClips';
 import { bakedGeometry } from './weapon/baked';
@@ -70,55 +71,148 @@ describe('first-person clips', () => {
   const at = (c: FpClip, s: number): number[] => [...sampleFp(c, s / c.seconds, out)];
   const rest = (v: number[], from: number, n: number): void => v.slice(from, from + n).forEach((x) => expect(Math.abs(x)).toBeLessThan(1e-3));
 
-  it('last as long as the reloads of the rifle, with their marks in order', () => {
-    expect(clips.recarga.seconds).toBeCloseTo(2.2);
-    expect(clips.recarga_vacia.seconds).toBeCloseTo(2.8);
-    expect(clips.recarga.cues.map((c) => c.cue)).toEqual(['magOut', 'magIn']);
-    expect(clips.recarga_vacia.cues.map((c) => c.cue)).toEqual(['magOut', 'magIn', 'bolt']);
+  const ONCE = ['ADS_In', 'Fire', 'Reload_Tactical', 'Reload_Empty', 'Inspect', 'Inspect_MagCheck'] as const;
+  const LOOPS = ['Idle', 'Walk', 'Sprint'] as const;
+  /** Largest value of a channel and when it happens (s). */
+  const peak = (c: FpClip, ch: number, sign: 1 | -1): { v: number; s: number } => {
+    let best = { v: -Infinity, s: 0 };
+    for (let f = 0; f <= c.frames; f++) if (c.data[f * FP.N + ch]! * sign > best.v) best = { v: c.data[f * FP.N + ch]! * sign, s: f / 60 };
+    return best;
+  };
+
+  it('last as long as the actions of the simulation, with their marks in order', () => {
+    expect(clips.Reload_Tactical.seconds).toBeCloseTo(2.2);
+    expect(clips.Reload_Empty.seconds).toBeCloseTo(2.8);
+    for (const n of ['Inspect', 'Inspect_MagCheck'] as const) expect(clips[n].seconds).toBeCloseTo(WEAPON_TUNING.inspectMs / 1000);
+    expect(clips.Reload_Tactical.cues.map((c) => c.cue)).toEqual(['magOut', 'magIn', 'slap']);
+    expect(clips.Reload_Empty.cues.map((c) => c.cue)).toEqual(['magOut', 'magIn', 'slap', 'bolt']);
+    expect(clips.Inspect.cues.map((c) => c.cue)).toEqual(['pull', 'bolt']);
+    expect(clips.Inspect_MagCheck.cues.map((c) => c.cue)).toEqual(['magOut', 'magIn', 'slap']);
   });
 
-  it.each(['disparo', 'recarga', 'recarga_vacia'] as const)('%s starts and ends at rest', (n) => {
+  it.each(ONCE)('%s starts and ends at rest', (n) => {
     const c = clips[n];
-    for (const t of [0, c.seconds]) {
-      const v = at(c, t);
-      rest(v, FP.gun, 6);
-      rest(v, FP.mag, 5);
-      rest(v, FP.hand, 3);
+    for (const t of [0, c.seconds]) rest(at(c, t), FP.gun, FP.parts - FP.gun);
+  });
+
+  it.each(LOOPS)('%s closes its loop', (n) => {
+    const c = clips[n];
+    const v = (f: number, ch: number): number => c.data[f * FP.N + ch]!;
+    for (let ch = 0; ch < FP.parts; ch++) {
+      expect(v(c.frames, ch)).toBeCloseTo(v(0, ch), 3);
+      if (n !== 'Idle') continue; // the steps start with the blow of the heel
+      let step = 0;
+      for (let f = 0; f < c.frames; f++) step = Math.max(step, Math.abs(v(f + 1, ch) - v(f, ch)));
+      expect(Math.abs(v(1, ch) - v(0, ch) - (v(c.frames, ch) - v(c.frames - 1, ch)))).toBeLessThanOrEqual(step * 0.9 + 1e-4);
     }
   });
 
-  it('breathing closes its loop and stays small', () => {
-    const c = clips.respirar;
-    const a = at(c, 0);
-    at(c, c.seconds).forEach((v, i) => expect(v).toBeCloseTo(a[i]!, 3));
+  it('nothing moves in straight lines or stops dead: every channel changes speed gradually, except at the blows', () => {
+    for (const n of [...ONCE, ...LOOPS])
+      for (let f = 1; f < clips[n].frames; f++) {
+        if (n === 'Reload_Empty' && Math.abs(f - 44) < 3) continue; // the magazine is swapped out of view
+        for (let ch = 0; ch < FP.parts; ch++) {
+          const d = clips[n].data[(f + 1) * FP.N + ch]! - clips[n].data[f * FP.N + ch]!;
+          expect(Math.abs(d), `${n} ${ch} ${f}`).toBeLessThan(ch < 3 ? 0.03 : ch < FP.mag ? 0.09 : ch < FP.hand ? 0.09 : ch < FP.palm ? 0.25 : 0.45);
+        }
+      }
+  });
+
+  it('breathing draws a small eight: two breaths up and down for one trip from side to side', () => {
+    const c = clips.Idle;
+    const turns = (ch: number): number => {
+      const m = Array.from({ length: c.frames }, (_, f) => c.data[f * FP.N + ch]!);
+      const mid = (Math.max(...m) + Math.min(...m)) / 2;
+      return m.filter((v, i) => v > mid && m[(i + 1) % m.length]! <= mid).length;
+    };
+    expect(turns(FP.gun)).toBe(1);
+    expect(turns(FP.gun + 1)).toBe(2);
     for (let s = 0; s <= c.seconds; s += 0.1) at(c, s).slice(0, 3).forEach((v) => expect(Math.abs(v)).toBeLessThan(0.006));
   });
 
+  it('the weapon drops when each boot lands, and harder at a sprint', () => {
+    const drop = (c: FpClip, f0: number): number => {
+      const y = (f: number): number => c.data[(f % c.frames) * FP.N + FP.gun + 1]!;
+      return y(f0) - Math.min(...Array.from({ length: 9 }, (_, i) => y(f0 + i)));
+    };
+    const w = [0, 27].map((f) => drop(clips.Walk, f));
+    const r = [0, 24].map((f) => drop(clips.Sprint, f));
+    for (const v of w) expect(v).toBeGreaterThan(0.004);
+    for (let i = 0; i < 2; i++) expect(r[i]!).toBeGreaterThan(w[i]! * 1.5);
+    expect(clips.Sprint.pose[4]).toBeLessThan(-0.5); // carried across the body
+  });
+
+  it('a shot kicks within two frames, the muzzle first, and takes far longer to come back', () => {
+    const c = clips.Fire;
+    const back = peak(c, FP.gun + 2, -1);
+    const rise = peak(c, FP.gun + 3, -1);
+    expect(back.s).toBeLessThanOrEqual(2 / 60 + 1e-6);
+    expect(rise.s).toBeLessThanOrEqual(back.s + 1e-6);
+    let half = 0;
+    for (let f = Math.round(back.s * 60); f <= c.frames && half === 0; f++) if (-c.data[f * FP.N + 2]! < back.v / 2) half = f / 60;
+    expect(half - back.s).toBeGreaterThan(back.s * 1.5);
+  });
+
+  it('aiming ends in a small shake that dies out', () => {
+    const c = clips.ADS_In;
+    const ready = c.cues[0]!.at * c.seconds;
+    const amp = (a: number, b: number): number => {
+      let m = 0;
+      for (let s = a; s < b; s += 1 / 120) m = Math.max(m, ...at(c, s).slice(FP.gun + 3, FP.gun + 6).map(Math.abs));
+      return m;
+    };
+    expect(amp(ready + 0.02, ready + 0.15)).toBeGreaterThan(0.004);
+    expect(amp(ready + 0.02, ready + 0.15)).toBeLessThan(0.03);
+    expect(amp(ready + 0.32, c.seconds)).toBeLessThan(0.003);
+  });
+
   it('the empty magazine drops faster and faster', () => {
-    const y = [0.44, 0.52, 0.6, 0.68].map((s) => at(clips.recarga_vacia, s)[FP.mag + 1]!);
+    const y = [0.44, 0.52, 0.6, 0.68].map((s) => at(clips.Reload_Empty, s)[FP.mag + 1]!);
     const step = [y[0]! - y[1]!, y[1]! - y[2]!, y[2]! - y[3]!];
     expect(step[0]).toBeGreaterThan(0);
     expect(step[1]).toBeGreaterThan(step[0]!);
     expect(step[2]).toBeGreaterThan(step[1]!);
   });
 
+  it('the magazine goes in, stays a few millimetres short and is driven home by the palm', () => {
+    for (const n of ['Reload_Tactical', 'Reload_Empty', 'Inspect_MagCheck'] as const) {
+      const c = clips[n];
+      const when = (q: string): number => c.cues.find((k) => k.cue === q)!.at * c.seconds;
+      const y = at(c, (when('magIn') + when('slap')) / 2)[FP.mag + 1]!;
+      expect(y).toBeLessThan(-0.003);
+      expect(y).toBeGreaterThan(-0.01);
+      rest(at(c, when('slap') + 0.02), FP.mag, 5);
+      // the blow is felt in the whole weapon
+      const before = at(c, when('slap'))[FP.gun + 1]!;
+      expect(Math.max(...[0.03, 0.05, 0.07].map((s) => at(c, when('slap') + s)[FP.gun + 1]!)) - before).toBeGreaterThan(0.004);
+    }
+  });
+
   it('the bolt stays back until the thumb hits the release, and the magazine is home by then', () => {
-    const c = clips.recarga_vacia;
+    const c = clips.Reload_Empty;
     const bolt = c.cues.find((q) => q.cue === 'bolt')!.at * c.seconds;
     const before = at(c, bolt - 0.02);
     expect(before[FP.parts]).toBeCloseTo(1, 2);
     expect(before[FP.hand + 2]).toBeGreaterThan(0.95);
     rest(before, FP.mag, 5);
-    expect(at(c, bolt + 0.06)[FP.parts]).toBeCloseTo(0, 2);
+    expect(at(c, bolt + 0.035)[FP.parts]).toBeLessThan(0.1);
+    expect(at(c, bolt + 0.12)[FP.parts]).toBeCloseTo(0, 2);
   });
 
   it('does not blend the magazine across its swap out of view', () => {
-    for (const c of [clips.recarga, clips.recarga_vacia])
+    let jumps = 0;
+    for (const n of ONCE) {
+      const c = clips[n];
       for (let i = 0; i < c.frames; i++) {
         const y0 = c.data[i * FP.N + FP.mag + 1]!;
         const y1 = c.data[(i + 1) * FP.N + FP.mag + 1]!;
-        if (Math.abs(y0 - y1) > 0.12) expect(sampleFp(c, (i + 0.5) / c.frames, out)[FP.mag + 1]).toBeCloseTo(y0, 5);
+        if (Math.abs(y0 - y1) <= 0.12) continue;
+        jumps++;
+        expect(sampleFp(c, (i + 0.5) / c.frames, out)[FP.mag + 1]).toBeCloseTo(y0, 5);
+        expect(Math.min(y0, y1)).toBeLessThan(-0.4);
       }
+    }
+    expect(jumps).toBeLessThanOrEqual(1);
   });
 });
 

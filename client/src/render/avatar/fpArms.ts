@@ -38,6 +38,10 @@ function sleeve(ua: number, fa: number): Ring[] {
   ];
 }
 
+/** Undersleeve: a ball at the wrist joint, so a bent wrist never shows the inside of the glove or the cuff. */
+const BALL = { r: 0.0288, nu: 14, nv: 9 };
+const BALL_VERTS = (BALL.nu + 1) * (BALL.nv + 1);
+
 /**
  * Arms made in Blender (tools/blender/arms.py). They hang straight in the bind pose, so the weights follow from the
  * height: upper arm, forearm and, for the glove, hand.
@@ -48,13 +52,14 @@ function bakedArms(assets: AssetManager, rest: RestFrames, ua: number, fa: numbe
   const sep = Number(doc.extras.sep);
   const paints: Record<string, RGB> = { uniform: linearPaint(look.uniform), gloves: linearPaint(look.gloves, 'gloves'), accent: linearPaint(look.accent) };
   const prims = ['manga', 'mano'].flatMap((g) => (doc.meshes.get(g)?.prims ?? []).map((p) => ({ p, hand: g === 'mano' })));
-  const n = prims.reduce((s, { p }) => s + p.positions.length / 3, 0);
+  const baked = prims.reduce((s, { p }) => s + p.positions.length / 3, 0);
+  const n = baked + 2 * BALL_VERTS;
   const d: SkinData = {
     positions: new Float32Array(n * 3),
     normals: new Float32Array(n * 3),
     uvs: new Float32Array(n * 2),
     colors: new Float32Array(n * 4).fill(1),
-    indices: new Uint32Array(prims.reduce((s, { p }) => s + p.indices.length, 0)),
+    indices: new Uint32Array(prims.reduce((s, { p }) => s + p.indices.length, 0) + 2 * BALL.nu * BALL.nv * 6),
     bones: new Float32Array(n * 4),
     weights: new Float32Array(n * 4),
   };
@@ -87,6 +92,39 @@ function bakedArms(assets: AssetManager, rest: RestFrames, ua: number, fa: numbe
       d.bones[v * 4 + 1] = hand ? a.hand : a.fore;
       d.weights[v * 4] = 1 - far;
       d.weights[v * 4 + 1] = far;
+    }
+  }
+  // plain cloth: a few texels from the outermost point of the glove (what lies under another layer is baked black)
+  const cloth = prims.find(({ p, hand }) => hand && p.material === 'gloves')?.p ?? prims[0]?.p;
+  let at = 0;
+  let best = -Infinity;
+  for (let i = 0; cloth && i < cloth.positions.length / 3; i++) {
+    const x = Math.abs(cloth.positions[i * 3] as number) - sep;
+    const score = Math.hypot(x, cloth.positions[i * 3 + 2] as number) - 4 * Math.abs((cloth.positions[i * 3 + 1] as number) + ua + fa + 0.05);
+    if (score > best) [best, at] = [score, i];
+  }
+  const gloves = paints.gloves as RGB;
+  for (const a of [R, L]) {
+    const v0 = v;
+    for (let j = 0; j <= BALL.nv; j++) {
+      for (let i = 0; i <= BALL.nu; i++, v++) {
+        const lat = (j / BALL.nv) * Math.PI;
+        const lon = (i / BALL.nu) * Math.PI * 2;
+        const q = [Math.sin(lat) * Math.cos(lon), Math.cos(lat), Math.sin(lat) * Math.sin(lon)] as const;
+        for (let c = 0; c < 3; c++) {
+          d.normals[v * 3 + c] = q[c] as number;
+          d.positions[v * 3 + c] = (q[c] as number) * BALL.r + (a.m.m[12 + c] as number) - (c === 1 ? ua + fa : 0);
+          d.colors[v * 4 + c] = (gloves[c] as number) * 0.7;
+        }
+        d.uvs[v * 2] = (cloth?.uvs[at * 2] ?? 0) + (i / BALL.nu) * 0.004;
+        d.uvs[v * 2 + 1] = (cloth?.uvs[at * 2 + 1] ?? 0) + (j / BALL.nv) * 0.004;
+        d.bones[v * 4] = a.fore;
+        d.weights[v * 4] = 1;
+        if (i === BALL.nu || j === BALL.nv) continue;
+        const k = v0 + j * (BALL.nu + 1) + i;
+        d.indices.set([k, k + BALL.nu + 1, k + 1, k + 1, k + BALL.nu + 1, k + BALL.nu + 2], ix);
+        ix += 6;
+      }
     }
   }
   return d;

@@ -1,6 +1,7 @@
 /**
  * First-person viewmodel: arms (sleeves, multi-part gloves with fingers, watch) holding the active
- * weapon, fully procedural animation (springs + easing).
+ * weapon. Idle, steps, sprint, aiming, shots, rifle reloads and inspection are clips made in Blender (fpClips.ts) laid
+ * over springs for the look sway; without the clips, or for other mechanisms, the movement is procedural.
  *
  * Rendering: a SECOND camera (`vm.camera`) parented to the world camera renders only the
  * VIEWMODEL_LAYER after the world, with the depth buffer cleared → the weapon never clips into
@@ -40,6 +41,7 @@ import { accentMat, gearMat, glovesMat, grenadeMat, metalMat, paintVertex, baked
 import type { Material } from '@babylonjs/core/Materials/material';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
 import { FP, fpClips, sampleFp, type FpClip, type FpClips, type FpCue } from './fpClips';
+import { StepClock } from './stepClock';
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
 import { bump, clamp, clamp01, damp, easeInOutCubic, lerp, sinNoise, smoothstep, window01 } from '../animation/easing';
@@ -69,6 +71,8 @@ export interface ViewModelInput {
   airborne: boolean;
   /** Downward impact speed (m/s) on the frame the player landed; omit/0 otherwise. */
   landed?: number;
+  /** The player put a foot down since the last frame: keeps the bob on the beat of the footsteps. */
+  stepped?: boolean;
   /** Reload progress 0..1, null when not reloading. */
   reloadT: number | null;
   /** Empty reload (chamber / bolt / slide release added). */
@@ -198,19 +202,26 @@ export class ViewModel {
   private moodSrc: HemisphericLight | null | undefined = undefined;
   /** Called by fire() with world-aligned muzzle/eject info. */
   onShot: ((e: ViewModelShot) => void) | null = null;
-  /** Moments of the reload clips that sound (magazine out / in, bolt). Not called without clips. */
+  /** Moments of the reload and inspection clips that sound (magazine out / in, palm, bolt). Not called without clips. */
   onReloadCue: ((cue: FpCue) => void) | null = null;
 
   // animation state
   private t = 0;
-  private phase = 0;
+  private readonly steps = new StepClock();
   private bobW = 0;
+  /** Sprint carry: the turn of the weapon arrives after its travel, and both overshoot a little. */
+  private readonly sprintP = new Spring(0, 95, 0.66);
+  private readonly sprintR = new Spring(0, 62, 0.6);
   private sprintW = 0;
   private slideW = 0;
   private crouchW = 0;
   private proneW = 0;
   private airW = 0;
   private ads = 0;
+  private adsPrev = 0;
+  /** Weight of the aiming clip (raising) and seconds since the sight reached the eye (-1: not there). */
+  private adsK = 0;
+  private adsHold = -1;
   private cycleT = -1;
   private cycleDur = 0.6;
   private slideKick = 0;
@@ -219,6 +230,19 @@ export class ViewModel {
   private reloadPrev = -1;
   private readonly clips: FpClips | null;
   private readonly fp = new Float32Array(FP.N);
+  /** Channels of the reload / inspection being played, and what was left of an interrupted one. */
+  private readonly act = new Float32Array(FP.N);
+  private readonly left = new Float32Array(FP.N);
+  private actKind: 0 | 1 | 2 = 0;
+  private leftT = 1;
+  /** Kick still in the weapon when the next shot goes off. */
+  private readonly kick = new Float32Array(6);
+  private kickK = 1;
+  private readonly palm = new Float32Array(6);
+  private inspecting = false;
+  private inspections = 0;
+  private wasCrouched = false;
+  private wasSwitching = false;
   private readonly pouch = new Matrix();
   private readonly kickZ = new Spring(0, 420, 0.6);
   private readonly kickRx = new Spring(0, 380, 0.5);
@@ -491,13 +515,25 @@ export class ViewModel {
     const ads = this.ads;
     const vert = w ? clamp(w.def.stats.recoilVert, 0.2, 3) : 1;
     const heavy = w?.def.class === 'sniper' || w?.def.class === 'shotgun' ? 1.6 : 1;
-    this.kickZ.impulse(-(0.55 + 0.25 * vert) * k * heavy * (1 - ads * 0.35));
-    this.kickRx.impulse(-(1.6 + 1.2 * vert) * k * heavy * (1 - ads * 0.6));
     const r = sinNoise(this.t * 13.7, this.seed % 31);
-    this.kickRy.impulse(r * 0.9 * k * (1 - ads * 0.7));
-    this.kickRz.impulse((r * 1.6 + 0.5) * k * (1 - ads * 0.5));
+    if (this.clips) {
+      // the clip carries the kick (1-2 frames back, slow return); the springs, what no two shots share
+      const c = this.clips.Fire;
+      if (this.shotT >= 0) {
+        const f = sampleFp(c, this.shotT / c.seconds, this.fp);
+        for (let i = 0; i < 6; i++) this.kick[i]! += f[FP.gun + i]! * this.kickK;
+      }
+      this.kickK = k * heavy * (0.6 + 0.4 * vert);
+      this.shotT = 0;
+      this.kickRy.impulse(r * 0.17 * this.kickK * (1 - ads * 0.7));
+      this.kickRz.impulse((r * 0.3 + 0.06) * this.kickK * (1 - ads * 0.5));
+    } else {
+      this.kickZ.impulse(-(0.55 + 0.25 * vert) * k * heavy * (1 - ads * 0.35));
+      this.kickRx.impulse(-(0.16 + 0.12 * vert) * k * heavy * (1 - ads * 0.6));
+      this.kickRy.impulse(r * 0.09 * k * (1 - ads * 0.7));
+      this.kickRz.impulse((r * 0.16 + 0.05) * k * (1 - ads * 0.5));
+    }
     if (w) {
-      if (w.actionKind === 'charging') this.shotT = 0;
       if (w.actionKind === 'slide' || w.actionKind === 'side') this.slideKick = 1;
       if (w.actionKind === 'bolt' || w.actionKind === 'pump') this.cycleT = 0;
     }
@@ -640,16 +676,33 @@ export class ViewModel {
     // ---------------------------------------------------------- smoothed state
     const ads = easeInOutCubic(adsRaw);
     this.ads = ads;
+    // raising plays the clip up to `ready` at the pace of the weapon, then its settling in real time
+    this.adsK = damp(this.adsK, adsRaw > this.adsPrev || adsRaw >= 1 ? 1 : adsRaw < this.adsPrev ? 0.35 : this.adsK, 16, dt);
+    this.adsPrev = adsRaw;
+    this.adsHold = adsRaw >= 1 ? (this.adsHold < 0 ? 0 : this.adsHold + dt) : -1;
     const moving = s.moveSpeed > 0.25;
-    this.sprintW = damp(this.sprintW, s.sprinting && moving && !s.sliding && s.reloadT === null ? 1 : 0, 9, dt);
+    const run = s.sprinting && moving && !s.sliding && s.reloadT === null ? 1 : 0;
+    // the weapon has to be back in time for the shot
+    this.sprintP.stiffness = run ? 95 : 190;
+    this.sprintR.stiffness = run ? 62 : 150;
+    this.sprintP.step(dt, run);
+    this.sprintR.step(dt, run);
+    this.sprintW = clamp01(this.sprintP.value);
     this.slideW = damp(this.slideW, s.sliding ? 1 : 0, 10, dt);
     this.crouchW = damp(this.crouchW, s.crouched ? 1 : 0, 8, dt);
     this.proneW = damp(this.proneW, s.prone ? 1 : 0, 6, dt);
     this.airW = damp(this.airW, s.airborne ? 1 : 0, 8, dt);
     const ground = s.airborne ? 0 : 1;
     this.bobW = damp(this.bobW, ground * clamp01(s.moveSpeed / 5.2), 8, dt);
-    const stride = s.sprinting ? 2.6 : s.prone ? 0.8 : s.crouched ? 1.3 : 1.7;
-    if (!s.airborne) this.phase = (this.phase + (s.moveSpeed * dt * Math.PI * 2) / stride) % (Math.PI * 4);
+    if (s.stepped) this.steps.strike();
+    if (!s.airborne) this.steps.update(dt, s.moveSpeed, s.sprinting, s.prone ? 2 : s.crouched ? 1 : 0);
+    // changing stance or weapon shakes the arms a little
+    if (s.crouched !== this.wasCrouched) this.landY.impulse((s.crouched ? -0.45 : 0.3) * rm);
+    this.wasCrouched = s.crouched;
+    const switching = s.switchT !== null && s.switchT !== undefined;
+    if (this.wasSwitching && !switching) this.landY.impulse(-0.35 * rm);
+    this.wasSwitching = switching;
+    this.palm.fill(0);
     if (s.landed && s.landed > 1.2) this.landY.impulse(-clamp(s.landed, 0, 12) * 0.09 * rm);
     this.landY.step(dt, 0);
 
@@ -668,7 +721,16 @@ export class ViewModel {
     addPose(p, pose(0.0, -0.01, -0.01, -0.02, 0, 0.03), this.proneW * notAds);
     // sprint / crawl
     const crawl = this.proneW * clamp01(s.moveSpeed / 0.8) * notAds;
-    addPose(p, w.isHandgun ? SPRINT_HAND : SPRINT_LONG, Math.max(this.sprintW, crawl * 0.7) * notAds);
+    const cp = this.clips?.Sprint.pose;
+    const carry = w.isHandgun ? SPRINT_HAND : cp ? pose(cp[0], cp[1], cp[2], cp[3], cp[4], cp[5]) : SPRINT_LONG;
+    const carryP = Math.max(this.sprintP.value, crawl * 0.7) * notAds;
+    const carryR = Math.max(this.sprintR.value, crawl * 0.7) * notAds;
+    p.x += carry.x * carryP;
+    p.y += carry.y * carryP;
+    p.z += carry.z * carryP;
+    p.rx += carry.rx * carryR;
+    p.ry += carry.ry * carryR;
+    p.rz += carry.rz * carryR;
     // slide: cant + lower
     addPose(p, pose(-0.02, -0.03, -0.02, 0.08, -0.1, 0.35), this.slideW * notAds);
     // airborne: weapon floats up slightly
@@ -677,19 +739,39 @@ export class ViewModel {
     // idle breathing (less when aiming)
     const breathA = (1 - 0.9 * ads) * rm;
     if (this.clips) {
-      const c = this.clips.respirar;
-      this.addGun(p, sampleFp(c, (this.t / c.seconds) % 1, this.fp), breathA);
+      const c = this.clips.Idle;
+      this.addGun(p, sampleFp(c, (this.t / c.seconds) % 1, this.fp), breathA * (1 - 0.55 * this.bobW));
+      this.addPalm(this.fp, rm * (1 - this.bobW));
     } else {
       p.y += Math.sin(this.t * 1.55) * 0.0028 * breathA;
       p.rx += Math.sin(this.t * 1.55 + 0.7) * 0.006 * breathA;
     }
     p.ry += sinNoise(this.t * 0.35, 3) * 0.005 * breathA;
-    // walk/sprint bob (figure-8)
-    const bobAmp = this.bobW * (1 - 0.82 * ads) * rm * (1 + this.sprintW * 0.9);
-    p.x += Math.sin(this.phase * 0.5) * 0.012 * bobAmp;
-    p.y += -Math.abs(Math.cos(this.phase * 0.5)) * 0.012 * bobAmp + 0.006 * bobAmp;
-    p.rz += Math.sin(this.phase * 0.5) * 0.025 * bobAmp;
-    p.ry += Math.sin(this.phase * 0.5) * 0.012 * bobAmp;
+    // steps: the clips are played by distance, so the weapon drops when the boot lands
+    const bobAmp = this.bobW * (1 - 0.82 * ads) * rm;
+    if (this.clips) {
+      const u = this.steps.phase / 2;
+      const sw = this.sprintW * notAds;
+      this.addGun(p, sampleFp(this.clips.Walk, u, this.fp), bobAmp * (1 - sw));
+      if (sw > 0.001) {
+        const c = this.clips.Sprint;
+        sampleFp(c, u, this.fp);
+        for (let i = 0; i < 6; i++) this.fp[FP.gun + i]! -= c.pose[i]!;
+        this.addGun(p, this.fp, bobAmp * sw);
+        this.addPalm(this.fp, bobAmp * sw);
+      }
+      const c = this.clips.ADS_In;
+      const ready = c.cues[0]!.at * c.seconds;
+      const at = this.adsHold >= 0 ? ready + this.adsHold : adsRaw * ready;
+      if (at > 0 && at < c.seconds) this.addGun(p, sampleFp(c, at / c.seconds, this.fp), this.adsK * rm);
+    } else {
+      const a = this.steps.phase * Math.PI;
+      const amp = bobAmp * (1 + this.sprintW * 0.9);
+      p.x += Math.sin(a) * 0.012 * amp;
+      p.y += (0.006 - 0.012 * Math.abs(Math.cos(a))) * amp;
+      p.rz += Math.sin(a) * 0.025 * amp;
+      p.ry += Math.sin(a) * 0.012 * amp;
+    }
     // landing dip
     p.y += this.landY.value * 0.06;
     p.rx += this.landY.value * -0.25;
@@ -722,60 +804,89 @@ export class ViewModel {
     }
 
     // ---------------------------------------------------------- one-shot actions
-    let magW = 0; // left hand → magazine
-    let actLW = 0; // left hand → action
     let actRW = 0; // right hand → action (bolt)
     let freeL = 0; // left hand free (throw)
     let relW = 0; // reload pose weight
     let actionT = 0;
-    let magOff: [number, number, number, number, number] = [0, 0, 0, 0, 0];
-    // clips: left hand at the pouch / bolt release, position of the bolt and the trigger
-    let pouchW = 0;
-    let relH = 0;
+    // position of the bolt and the trigger
     let boltT = s.dry ? 1 : 0;
     let trigT = 0;
     const pumpGun = w.actionKind === 'pump';
 
     // reload
+    const kickA = 1 - 0.65 * ads;
+    const fade = Math.exp(-16 * dt);
+    for (let i = 0; i < 6; i++) this.fp[FP.gun + i] = this.kick[i]! *= fade;
+    this.addGun(p, this.fp, kickA);
     if (this.shotT >= 0 && this.clips) {
-      const c = this.clips.disparo;
+      const c = this.clips.Fire;
       this.shotT += dt;
       if (this.shotT >= c.seconds) this.shotT = -1;
       else {
         const f = sampleFp(c, this.shotT / c.seconds, this.fp);
-        this.addGun(p, f, rm * (1 - 0.65 * ads));
-        boltT = Math.max(boltT, f[FP.parts] as number);
-        trigT = f[FP.parts + 2] as number;
+        this.addGun(p, f, this.kickK * kickA);
+        this.addPalm(f, this.kickK);
+        if (w.actionKind === 'charging') boltT = Math.max(boltT, f[FP.parts]!);
+        trigT = f[FP.parts + 2]!;
       }
     }
-    const clip = this.reloadClip(w, s);
-    if (clip && s.reloadT !== null) {
-      const t = clamp01(s.reloadT);
-      const f = sampleFp(clip, t, this.fp);
-      this.addGun(p, f, 1);
-      magOff = [f[FP.mag] as number, f[FP.mag + 1] as number, f[FP.mag + 2] as number, f[FP.mag + 3] as number, f[FP.mag + 4] as number];
-      magW = f[FP.hand] as number;
-      pouchW = f[FP.hand + 1] as number;
-      relH = f[FP.hand + 2] as number;
-      boltT = f[FP.parts] as number;
-      relW = window01(t, 0, 0.14, 0.86, 1) * 0.4;
-      // a new reload starts over; marks already behind at the first frame seen are skipped
+    const act = this.act;
+    const reloading = s.reloadT !== null && s.reloadT !== undefined;
+    const looking = !reloading && s.inspectT !== null && s.inspectT !== undefined;
+    if (looking && !this.inspecting) this.inspections++;
+    this.inspecting = looking;
+    const clip = this.actionClip(w, s, reloading, looking);
+    const kind = reloading ? 1 : looking ? 2 : 0;
+    if (this.actKind && kind !== this.actKind) {
+      // over, or interrupted half way: whatever is left dies out instead of vanishing
+      this.left.set(act);
+      this.leftT = 0;
+    }
+    this.actKind = kind;
+    act.fill(0);
+    if (clip) {
+      const t = clamp01((reloading ? s.reloadT : s.inspectT) as number);
+      sampleFp(clip, t, act);
+      if (this.isMagRifle(w)) {
+        if (reloading) boltT = act[FP.parts]!;
+        else boltT = Math.max(boltT, act[FP.parts]!);
+        actionT = act[FP.parts + 1]!;
+      } else act.fill(0, FP.mag); // other mechanisms only borrow the way the weapon is turned over
+      if (reloading) relW = window01(t, 0, 0.14, 0.86, 1) * 0.4;
+      // a new clip starts over; marks already behind at the first frame seen are skipped
       if (this.reloadPrev < 0 || t < this.reloadPrev) this.reloadPrev = Math.max(0, t - 0.05);
-      for (const q of clip.cues) if (q.at > this.reloadPrev && q.at <= t) this.onReloadCue?.(q.cue);
+      if (this.isMagRifle(w)) for (const q of clip.cues) if (q.at > this.reloadPrev && q.at <= t) this.onReloadCue?.(q.cue);
       this.reloadPrev = Math.max(t, 1e-6);
-      this.cycleT = -1;
-    } else if (s.reloadT !== null && s.reloadT !== undefined) {
-      const r = this.reloadAnim(w, clamp01(s.reloadT), s.reloadEmpty);
-      addPose(p, r.pose, 1);
-      magW = r.magW;
-      relW = window01(clamp01(s.reloadT), 0, 0.14, 0.86, 1);
-      actLW = r.actLW;
+    } else if (reloading) {
+      const t = clamp01(s.reloadT as number);
+      const r = this.reloadAnim(w, t, s.reloadEmpty);
+      act.set([r.pose.x, r.pose.y, r.pose.z, r.pose.rx, r.pose.ry, r.pose.rz], FP.gun);
+      act.set(r.mag, FP.mag);
+      act[FP.hand] = r.magW;
+      act[FP.hand + 3] = r.actLW;
+      relW = window01(t, 0, 0.14, 0.86, 1);
       actRW = r.actRW;
       actionT = r.actionT;
-      magOff = r.mag;
-      this.cycleT = -1;
+    } else if (looking) {
+      const it = clamp01(s.inspectT as number);
+      const a = window01(it, 0.02, 0.18, 0.82, 0.98);
+      const flip = window01(it, 0.4, 0.55, 0.72, 0.84);
+      act.set([-0.075 * a + 0.02 * flip, 0.03 * a + 0.01 * flip, 0.03 * a, -0.12 * a + 0.1 * flip, 0.75 * a - 0.2 * flip, -0.55 * a + 1.55 * flip], FP.gun);
     }
-    if (s.reloadT === null) this.reloadPrev = -1;
+    if (reloading) this.cycleT = -1;
+    if (!clip) this.reloadPrev = -1;
+    if (this.leftT < 1) {
+      this.leftT = Math.min(1, this.leftT + dt / 0.24);
+      const k = 1 - smoothstep(0, 1, this.leftT);
+      for (let i = 0; i < FP.parts; i++) act[i]! += this.left[i]! * k;
+    }
+    this.addGun(p, act, looking ? notAds : 1);
+    this.addPalm(act, 1);
+    // left hand at the magazine / the pouch / the bolt release / the action
+    const magW = clamp01(act[FP.hand]!);
+    const pouchW = clamp01(act[FP.hand + 1]!);
+    const relH = clamp01(act[FP.hand + 2]!);
+    const actLW = clamp01(act[FP.hand + 3]!);
     // bolt / pump cycling after a shot
     if (this.cycleT >= 0) {
       this.cycleT += dt / this.cycleDur;
@@ -798,15 +909,6 @@ export class ViewModel {
     if (this.slideKick > 0) {
       actionT = Math.max(actionT, this.slideKick > 0.5 ? (1 - this.slideKick) * 2 : this.slideKick * 2);
       this.slideKick = Math.max(0, this.slideKick - dt * 16);
-    }
-    // inspect
-    if (s.inspectT !== null && s.inspectT !== undefined) {
-      const it = clamp01(s.inspectT);
-      const a = window01(it, 0.02, 0.18, 0.82, 0.98);
-      const flip = window01(it, 0.4, 0.55, 0.72, 0.84);
-      addPose(p, pose(-0.075, 0.03, 0.03, -0.12, 0.75, -0.55), a * notAds);
-      addPose(p, pose(0.02, 0.01, 0.0, 0.1, -0.2, 1.55), flip * notAds);
-      if (w.actionKind !== 'pump') actLW = Math.max(actLW, window01(it, 0.86, 0.9, 0.95, 0.99) * 0); // keep hand on gun
     }
     // melee (weapon bash)
     if (s.meleeT !== null && s.meleeT !== undefined) {
@@ -841,9 +943,8 @@ export class ViewModel {
     this.kickRx.step(dt, 0);
     this.kickRy.step(dt, 0);
     this.kickRz.step(dt, 0);
-    const recoilScale = 0.01;
     this.recoilNode.position.z = w.layout.gripR.z - w.layout.sightEye.z + this.kickZ.value * 0.06;
-    Quaternion.RotationYawPitchRollToRef(this.kickRy.value * recoilScale, this.kickRx.value * recoilScale * 1.6, this.kickRz.value * recoilScale, this.recoilNode.rotationQuaternion as Quaternion);
+    Quaternion.RotationYawPitchRollToRef(this.kickRy.value, this.kickRx.value, this.kickRz.value, this.recoilNode.rotationQuaternion as Quaternion);
 
     // apply pose
     this.gunPivot.position.set(p.x, p.y, p.z);
@@ -860,7 +961,7 @@ export class ViewModel {
     w.setActionT(actionT);
     w.setBoltT(boltT);
     w.setTriggerT(trigT);
-    w.setMagOffset(magOff[0], magOff[1], magOff[2], magOff[3], magOff[4]);
+    w.setMagOffset(act[FP.mag]!, act[FP.mag + 1]!, act[FP.mag + 2]!, act[FP.mag + 3]!, act[FP.mag + 4]!);
     if (w.laserBeam || w.flashlight) w.setLightsEnabled(true);
 
     // ---------------------------------------------------------- arms IK
@@ -883,26 +984,21 @@ export class ViewModel {
       Vector3.LerpToRef(this.vA, throwPos, freeL, this.vB);
       Quaternion.SlerpToRef(this.qA, this.qB, freeL, this.qC);
       Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vB, this.mC);
-    } else if (pouchW > 0.001 || relH > 0.001) {
-      // one anchor after another, in the order of the constraints in Blender
+    } else {
+      // one anchor after another, in the order of the constraints in Blender, and the gesture of the hand on top
       this.anchorInArms(null, leftBase, 0, this.mC);
       if (pouchW > 0.001) {
         this.pouch.multiplyToRef(this.root.getWorldMatrix(), this.mA);
         this.mA.multiplyToRef(this.mD, this.mB);
         this.blendAnchor(this.mC, this.mB, pouchW);
       }
-      for (const [n, k] of [[w.magHand, magW], [w.releaseHand, relH]] as const) {
-        if (k <= 0.001) continue;
-        n.computeWorldMatrix(true);
-        n.getWorldMatrix().multiplyToRef(this.mD, this.mB);
-        this.blendAnchor(this.mC, this.mB, k);
-      }
-    } else if (magW > 0.001) {
-      this.anchorInArms(w.magHand, leftBase, magW, this.mC);
-    } else if (actLW > 0.001) {
-      this.anchorInArms(w.actionHand, leftBase, actLW, this.mC);
-    } else {
-      this.anchorInArms(null, leftBase, 0, this.mC);
+      this.reach(w.magHand, magW);
+      this.reach(w.releaseHand, relH);
+      this.reach(w.actionHand, actLW);
+      const g = this.palm;
+      Quaternion.RotationYawPitchRollToRef(g[4]!, g[3]!, g[5]!, this.qA);
+      Matrix.ComposeToRef(Vector3.OneReadOnly, this.qA, this.vA.set(g[0]!, g[1]!, g[2]!), this.mA);
+      this.mA.multiplyToRef(this.mC, this.mC);
     }
     this.solveArm('L', this.mC);
   }
@@ -939,6 +1035,14 @@ export class ViewModel {
     other.computeWorldMatrix(true);
     other.getWorldMatrix().multiplyToRef(this.mD, this.mB);
     this.blendAnchor(out, this.mB, t);
+  }
+
+  /** Moves the left hand target (mC) towards an anchor of the weapon. */
+  private reach(n: TransformNode, k: number): void {
+    if (k <= 0.001) return;
+    n.computeWorldMatrix(true);
+    n.getWorldMatrix().multiplyToRef(this.mD, this.mB);
+    this.blendAnchor(this.mC, this.mB, k);
   }
 
   /** out = out → other, blended by `t` (position and turn). */
@@ -979,16 +1083,28 @@ export class ViewModel {
     addPose(p, o, k);
   }
 
-  /** Clip for this reload: rifles with a detachable magazine and a bolt release. */
-  private reloadClip(w: WeaponMesh, s: ViewModelInput): FpClip | null {
-    if (!this.clips || w.actionKind !== 'charging' || w.isHandgun) return null;
-    return s.reloadEmpty ? this.clips.recarga_vacia : this.clips.recarga;
+  private addPalm(f: Float32Array, k: number): void {
+    for (let i = 0; i < 6; i++) this.palm[i]! += f[FP.palm + i]! * k;
+  }
+
+  /** Rifles with a detachable magazine, a bolt release and a charging handle: the whole clip applies. */
+  private isMagRifle(w: WeaponMesh): boolean {
+    return w.actionKind === 'charging' && !w.isHandgun;
+  }
+
+  /** Clip of the reload or the inspection. Every other inspection of a rifle checks the magazine. */
+  private actionClip(w: WeaponMesh, s: ViewModelInput, reloading: boolean, looking: boolean): FpClip | null {
+    const c = this.clips;
+    if (!c) return null;
+    const rifle = this.isMagRifle(w);
+    if (reloading) return !rifle ? null : s.reloadEmpty ? c.Reload_Empty : c.Reload_Tactical;
+    return !looking ? null : rifle && this.inspections % 2 === 0 ? c.Inspect_MagCheck : c.Inspect;
   }
 
   /** True when the reload of the shown weapon follows a clip, and so `onReloadCue` marks its sounds. */
   get reloadCues(): boolean {
     const w = this.weapon;
-    return !!this.clips && !!w && w.actionKind === 'charging' && !w.isHandgun;
+    return !!this.clips && !!w && this.isMagRifle(w);
   }
 
   /** Reload choreography per action/magazine type. */

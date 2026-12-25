@@ -69,6 +69,6 @@ for k in ('color', 'normal', 'orm'):
     tex[k] = f'soldier_{k}.webp'
     im.save_render(os.path.join(OUT, tex[k]), scene=s)
     print(f'  {tex[k]}: {os.path.getsize(os.path.join(OUT, tex[k]))//1024} KB')
-info = glbpack.pack(raw, os.path.join(OUT, 'soldier.glb'), tex, lambda n: 12 if n in ('reposo', 'cuclillas') else 2, ('pelvis',),
+info = glbpack.pack(raw, os.path.join(OUT, 'soldier.glb'), tex, lambda n: 6 if n in (L.IDLE, L.CROUCH) else 1, ('pelvis', 'ctrl_arma'),
                     extras=dict(clips={n: dict(stride=c['L'], speed=c['v'], duty=c['duty']) for n, c in L.CLIPS.items()}, colorGamma=2))
 print('EXPORTADO', info)
