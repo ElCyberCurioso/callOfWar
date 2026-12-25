@@ -41,6 +41,7 @@ import { accentMat, gearMat, glovesMat, grenadeMat, metalMat, paintVertex, baked
 import type { Material } from '@babylonjs/core/Materials/material';
 import { awaitWeaponModel } from './weapon/baked';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
+import { HeldGrenade } from './weapon/heldGrenade';
 import { FP, fpClips, sampleFp, type FpClip, type FpClips, type FpCue } from './fpClips';
 import { StepClock } from './stepClock';
 import { solveTwoBone, quatRotX } from '../animation/ik';
@@ -91,6 +92,8 @@ export interface ViewModelInput {
   meleeT: number | null;
   /** Grenade throw (left arm) progress 0..1 or null. Release at ≈0.42. */
   throwT: number | null;
+  /** Equipment id of what is being thrown (default: the fragmentation grenade). */
+  throwKind?: string;
   /** Look delta this frame (rad, + = right / up) for sway. */
   lookDeltaYaw: number;
   lookDeltaPitch: number;
@@ -120,7 +123,16 @@ export interface AdsInfo {
   opticZoom: number | null;
   /** True while the viewmodel is hidden for the scope overlay. */
   scopeOverlay: boolean;
+  /** How much of the view belongs to the inside of the scope (ui/hud/scopeView.ts), 0..1. */
+  scopeT: number;
+  /** Radius of its lens on the screen, as a share of half its height. */
+  scopeRadius: number;
 }
+
+/** Length of the throw (GameScreen `throwT`). */
+const THROW_SEC = 0.65;
+/** Seconds from the key press until the hand lets go of what it throws. */
+export const THROW_RELEASE_SEC = 0.42 * THROW_SEC;
 
 const UA = 0.42;
 const FA = 0.4;
@@ -186,7 +198,9 @@ export class ViewModel {
   private readonly armsRoot: TransformNode;
   private readonly rig: Rig;
   private armMeshes: Mesh[] = [];
+  /** Simple grenade, for when the model of the held one is not there. */
   private grenade: Mesh | null = null;
+  private held: HeldGrenade | null = null;
   private slots: [Slot | null, Slot | null] = [null, null];
   private shown: 0 | 1 = 0;
   private hipPivot = new Vector3();
@@ -200,6 +214,8 @@ export class ViewModel {
   private accentColor = '#c8902e';
   private beforeRender: Observer<Scene> | null = null;
   private scopeHidden = false;
+  private scopeT = 0;
+  private scopeRadius = 0.75;
   private readonly keyLight: DirectionalLight;
   private readonly rimLight: DirectionalLight;
   private moodSrc: HemisphericLight | null | undefined = undefined;
@@ -399,7 +415,8 @@ export class ViewModel {
     }
     this.armMeshes = meshes;
     // grenade (left hand, shown during throws)
-    if (!this.grenade) {
+    this.held ??= HeldGrenade.create(a, this.scene, rig.node('handL'), VIEWMODEL_LAYER, 'frag');
+    if (!this.grenade && !this.held) {
       // a white base: paint comes from the vertices
       const mat = grenadeMat(a);
       const cheap = useCheapMaterials(a.graphics);
@@ -632,6 +649,8 @@ export class ViewModel {
       scoped: w?.scoped ?? false,
       opticZoom: w?.opticZoom ?? null,
       scopeOverlay: this.scopeHidden,
+      scopeT: this.scopeT,
+      scopeRadius: this.scopeRadius,
     };
   }
 
@@ -641,6 +660,7 @@ export class ViewModel {
     let n = 0;
     for (const m of this.armMeshes) if (m.isEnabled()) n++;
     if (this.grenade?.isEnabled()) n++;
+    n += this.held?.drawCalls ?? 0;
     return n + (this.weapon?.drawCalls() ?? 0);
   }
 
@@ -670,7 +690,8 @@ export class ViewModel {
     const w = this.weapon;
     // scope overlay: hide the viewmodel at full ADS with a precision scope
     const adsRaw = clamp01(s.adsT);
-    this.scopeHidden = !!w?.scoped && adsRaw > 0.9 && s.reloadT === null;
+    this.scopeT = w?.scoped && !s.hidden && s.reloadT === null ? smoothstep(0.7, 0.92, adsRaw) : 0;
+    this.scopeHidden = this.scopeT >= 1;
     const hide = s.hidden || !w || this.scopeHidden;
     if (hide !== this.hidden) {
       this.hidden = hide;
@@ -682,6 +703,8 @@ export class ViewModel {
     const tanHip = Math.tan(horizontalFovToVerticalRad(this.fovDeg) / 2);
     const tanAds = Math.tan(horizontalFovToVerticalRad(ADS_VM_FOV) / 2) * (w?.layout.adsVmZoom ?? 0.88);
     this.camera.fov = 2 * Math.atan(lerp(tanHip, tanAds, adsE));
+    const eye = w?.layout.eyepiece;
+    if (eye && w) this.scopeRadius = eye.r / Math.max(0.01, eye.z - w.layout.sightEye.z) / tanAds;
     if (hide || !w) return;
 
     // ---------------------------------------------------------- smoothed state
@@ -951,20 +974,33 @@ export class ViewModel {
     }
     // grenade throw (left arm), weapon lowered to the right
     let throwPos: Vector3 | null = null;
+    let throwTurn = 0;
     if (s.throwT !== null && s.throwT !== undefined) {
       const g = clamp01(s.throwT);
       freeL = window01(g, 0.0, 0.12, 0.8, 0.95);
       addPose(p, pose(0.04, -0.08, -0.03, 0.5, 0.25, -0.35), window01(g, 0, 0.12, 0.75, 0.95) * notAds);
-      // left hand path: under view → wind up high back-left → throw forward → follow through
-      const wind = smoothstep(0.08, 0.3, g);
+      // left hand path: up in front, where the ring comes off → wind up back-left → throw forward → follow through
+      const show = smoothstep(0.02, 0.13, g);
+      const wind = smoothstep(0.22, 0.33, g);
       const thr = smoothstep(0.32, 0.46, g);
-      const x = lerp(lerp(-0.15, -0.3, wind), -0.02, thr);
-      const y = lerp(lerp(-0.35, 0.02, wind), -0.1, thr);
-      const z = lerp(lerp(0.25, -0.02, wind), 0.6, thr);
+      const x = lerp(lerp(-0.13, -0.27, wind), -0.02, thr);
+      const y = lerp(lerp(lerp(-0.35, -0.08, show), 0.0, wind), -0.1, thr);
+      const z = lerp(lerp(lerp(0.25, 0.36, show), 0.05, wind), 0.6, thr);
       throwPos = this.vC.set(x, y, z);
-      if (this.grenade) this.grenade.setEnabled(g > 0.06 && g < 0.42);
-    } else if (this.grenade?.isEnabled()) {
-      this.grenade.setEnabled(false);
+      throwTurn = -0.85 * show * (1 - wind); // the palm turns up to show what it holds
+      const kind = HeldGrenade.kindOf(s.throwKind);
+      if (g < 0.42 && this.held?.kind !== kind) {
+        const next = HeldGrenade.create(this.assets, this.scene, this.rig.node('handL'), VIEWMODEL_LAYER, kind);
+        if (next) {
+          this.held?.dispose();
+          this.held = next;
+        }
+      }
+      this.held?.pose(g, THROW_SEC);
+      this.grenade?.setEnabled(!this.held && g > 0.06 && g < 0.42);
+    } else {
+      if (this.held?.visible) this.held.setEnabled(false);
+      if (this.grenade?.isEnabled()) this.grenade.setEnabled(false);
     }
     // switch lowering
     if (lower > 0) addPose(p, pose(0.02, -0.32, -0.05, 0.9, -0.2, 0.3), easeInOutCubic(lower));
@@ -1012,6 +1048,8 @@ export class ViewModel {
       this.anchorInArms(null, leftBase, 0, this.mC);
       this.mC.decompose(this.sc, this.qA, this.vA);
       Quaternion.RotationYawPitchRollToRef(-0.3, -1.3, -0.2, this.qB);
+      Quaternion.RotationYawPitchRollToRef(throwTurn, 0, 0, this.qC);
+      this.qB.multiplyToRef(this.qC, this.qB);
       Vector3.LerpToRef(this.vA, throwPos, freeL, this.vB);
       Quaternion.SlerpToRef(this.qA, this.qB, freeL, this.qC);
       Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vB, this.mC);
@@ -1044,7 +1082,8 @@ export class ViewModel {
     if (!ret || !L.lens) return;
     if (ads < 0.02) {
       ret.position.set(0, 0, 0);
-      ret.visibility = 1;
+      ret.visibility = L.eyepiece ? 0 : 1;
+      w.setEyepiece(0, 0, 0);
       return;
     }
     // weapon space → viewmodel camera space (root is the identity under the camera)
@@ -1055,7 +1094,8 @@ export class ViewModel {
     Vector3.TransformNormalFromFloatsToRef(-this.vA.x, -this.vA.y, 0, this.mB, this.vB);
     const inside = Math.abs(this.vB.x) < L.lens.x && Math.abs(this.vB.y) < L.lens.y;
     ret.position.set(this.vB.x * ads, this.vB.y * ads, this.vB.z * ads);
-    ret.visibility = inside ? 1 : 1 - ads;
+    ret.visibility = (inside ? 1 : 1 - ads) * (L.eyepiece ? smoothstep(0.3, 0.7, ads) : 1);
+    w.setEyepiece(ads, this.vB.x, this.vB.y);
   }
 
   /** Writes into `out` the arms-space matrix of `base` blended towards `other` by `t`. */
@@ -1245,6 +1285,7 @@ export class ViewModel {
     this.slots = [null, null];
     for (const m of this.armMeshes) m.dispose(false, false);
     this.grenade?.dispose(false, false);
+    this.held?.dispose();
     this.rig.dispose();
     this.keyLight.dispose();
     this.rimLight.dispose();

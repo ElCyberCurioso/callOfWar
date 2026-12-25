@@ -800,17 +800,16 @@ def mag_curve(g, py):
 def mag_curved(g, py):
     """Cargador curvo de chapa con nervios."""
     m = g.mag; P = mag_curve(g, py)
-    def body(hi, w, d, i0=0, dz=0.0):
+    def body(hi, w, d, i0=0, dz=0.0, i1=None):
         n = 20 if hi else 8; r = min(0.0034, w * 0.2, d * 0.3)
         prof = [(w / 2 - r, d / 2), (w / 2, d / 2 - r), (w / 2, -d / 2 + r), (w / 2 - r, -d / 2), (-w / 2 + r, -d / 2), (-w / 2, -d / 2 + r), (-w / 2, d / 2 - r), (-w / 2 + r, d / 2)]
-        q = P(n)[i0:]; v = [(x, y + math.sin(a) * (t + dz), z + math.cos(a) * (t + dz)) for y, z, a in q for x, t in prof]
+        q = P(n)[i0:i1]; v = [(x, y + math.sin(a) * (t + dz), z + math.cos(a) * (t + dz)) for y, z, a in q for x, t in prof]
         f = [(j * 8 + i, j * 8 + (i + 1) % 8, (j + 1) * 8 + (i + 1) % 8, (j + 1) * 8 + i) for j in range(len(q) - 1) for i in range(8)]
         return H._solid('cargador', v, f + [tuple(range(8)), tuple(range(len(q) * 8 - 1, (len(q) - 1) * 8 - 1, -1))])
     def f(hi):
-        o = body(hi, m['w'], m['d'])
-        if hi:
-            o = union(o, [body(True, m['w'] + 0.0028, m['d'] * 0.13, 5, q * m['d']) for q in (-0.27, 0.0, 0.27)])
-        return cut(o, [box(0, py + 0.021, g.MZ + 0.005, m['w'] * 0.6, 0.012, m['d'] * 0.86)])
+        o = cut(body(hi, m['w'], m['d']), [box(0, py + 0.021, g.MZ + 0.005, m['w'] * 0.6, 0.012, m['d'] * 0.86)])
+        # los nervios van clavados, sin soldar: la unión booleana fallaba según el largo
+        return merge([o] + [body(True, m['w'] + 0.0028, m['d'] * 0.13, 5, q * m['d'], -1) for q in (-0.27, 0.0, 0.27)]) if hi else o
     return f
 
 

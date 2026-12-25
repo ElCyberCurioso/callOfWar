@@ -56,6 +56,7 @@ export class RangeController {
   constructor(private readonly g: GameScreen, private readonly transport: RangeTransport, private setup: RangeSetup, private other: WeaponLoadout | null) {
     const layer = document.getElementById('game-layer') as HTMLElement;
     this.visuals = new TargetVisuals(g.scene, g.assets, this.field.targets);
+    this.field.onImpact = (x, point, dir, damage, bullet) => this.visuals.impact(x, point, dir, damage, bullet);
     this.numbers = new DamageNumbers(layer);
     this.hud = new RangeHud(layer);
     this.panel = new RangePanel(layer, {
@@ -216,13 +217,13 @@ export class RangeController {
   private frame(dtMs: number): void {
     const g = this.g;
     if (g.state !== 'playing') return;
-    if (!g.overlays.pauseVisible) {
-      const dt = Math.min(100, dtMs);
+    const dt = g.overlays.pauseVisible ? 0 : Math.min(100, dtMs);
+    if (dt > 0) {
       this.field.update(dt);
       if (this.test) this.updateTest(this.test, dt);
       this.hud.tick(dt);
     }
-    this.visuals.update();
+    this.visuals.update(dt);
     const c = g.ge.canvas;
     this.numbers.update(dtMs, g.camera, c.clientWidth, c.clientHeight);
     this.hudAt += dtMs;

@@ -143,6 +143,8 @@ export function assetUrl(path: string): string {
 /** Models exported by tools/blender into client/public/models. */
 export type ModelId =
   | 'soldier' | 'rifle' | 'arms' | 'fpanim' | 'props'
+  /** Weapon accessories; throwables and deployables; streaks; training targets. */
+  | 'accesorios' | 'cargadores' | 'equipo' | 'rachas' | 'dianas'
   | 'halcyon_g3' | 'corvus_c5' | 'kestrel_v' | 'vx9' | 'nox_s7' | 'wraith_5' | 'atlas_r' | 'longinus_sa50' | 'vectoris' | 'sentinel_sd8'
   | 'striker_m3' | 'phantom_12' | 'bastion_lm5' | 'anvil_hg' | 'sparrow_p9' | 'raven_k2' | 'hades_44';
 /** `hi` = maps for a weapon seen up close; `lo` = a quarter of the memory, for the ones other players carry. */

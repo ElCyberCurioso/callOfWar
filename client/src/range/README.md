@@ -14,11 +14,14 @@ jugadores ficticios. Las dianas viven solo en el cliente y reciben los disparos 
 | `compare.ts` | Puro: dos configuraciones completas fila a fila (también lo usa el Arsenal) |
 | `records.ts` | Puro: récords, fusión y saneado (persisten en `rangeTests`) |
 | `loadout.ts` | Clase resultante al elegir arma, accesorios o equipo dentro del presupuesto |
-| `targetVisuals.ts`, `damageNumbers.ts`, `rangeHud.ts`, `rangePanel.ts` | Dibujo e interfaz |
+| `targetMotion.ts` | Puro: caída, subida, sacudidas e inercia de los muñecos (solo se ve, no decide impactos) |
+| `targetVisuals.ts` | Muñecos de `tools/blender/dianas.py` con instancias, marcas de bala, luz testigo, bases y vías |
+| `damageNumbers.ts`, `rangeHud.ts`, `rangePanel.ts` | Interfaz |
 
 ## Reglas
 
-- Los maniquíes se construyen con `HITBOX_STAND`: lo que se ve es lo que recibe el disparo.
+- Los maniquíes siguen `HITBOX_STAND` (y sin el modelo se dibujan sus cajas): lo que se ve es lo que recibe el disparo.
+  Lo que queda fuera, detrás y pegado al suelo, es soporte. Las sacudidas con el muñeco en pie están limitadas.
 - Todas las pruebas empiezan en `FIRING_POINT`, desde donde se ven todas las dianas. Cruzar el mostrador durante una
   prueba la cancela, para que los récords sean comparables.
 - En práctica libre, una diana dañada recupera la vida tras `HEAL_MS` sin impactos: el tiempo de baja mide un solo

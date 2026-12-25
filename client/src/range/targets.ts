@@ -51,9 +51,6 @@ export interface TargetState {
   /** ms restantes de destello por impacto. */
   flashMs: number;
   flashHead: boolean;
-  /** Balanceo por impacto (rad, amortiguado). */
-  wobble: number;
-  wobbleVel: number;
   /** Objetivo actual de una prueba (se resalta). */
   lit: boolean;
   /** Avance del recorrido (m) de las móviles. */
@@ -76,6 +73,9 @@ export interface TargetHit {
   ttkMs: number;
   point: Vec3;
 }
+
+/** Un perdigón o una onda expansiva que alcanza una diana (solo para dibujarlo). */
+export type ImpactListener = (target: TargetState, point: Vec3, dir: Vec3, damage: number, bullet: boolean) => void;
 
 export interface ShotOutcome {
   hits: TargetHit[];
@@ -102,6 +102,8 @@ export class TargetField {
   speedMult = 1;
   /** Reloj interno (ms). */
   now = 0;
+  /** Aviso de cada impacto, antes de restar la vida. */
+  onImpact: ImpactListener | null = null;
   private readonly live: TargetState[] = [];
   private readonly tmpHit: PlayerHit = { dist: 0, zone: 'chest', part: 'chest', point: { x: 0, y: 0, z: 0 } };
 
@@ -112,7 +114,7 @@ export class TargetField {
       def,
       behaviour: def.kind === 'moving' ? 'moving' : 'static',
       pose: { pos: { x: def.pos.x, y: 0, z: def.pos.z }, yaw: Math.PI, stance: 0, height: TARGET_HEIGHT },
-      hp: TARGET_HP, up: 1, wantUp: true, timer: 0, flashMs: 0, flashHead: false, wobble: 0, wobbleVel: 0, lit: false, travel: 0, firstHitAt: -1, lastHitAt: 0,
+      hp: TARGET_HP, up: 1, wantUp: true, timer: 0, flashMs: 0, flashHead: false, lit: false, travel: 0, firstHitAt: -1, lastHitAt: 0,
     }));
     this.setFree();
   }
@@ -150,14 +152,11 @@ export class TargetField {
   update(dtMs: number): void {
     this.now += dtMs;
     const step = dtMs / FLIP_MS;
-    const dt = Math.min(0.05, dtMs / 1000);
     for (let i = 0; i < this.targets.length; i++) {
       const x = this.targets[i] as TargetState;
       if (this.mode === 'free') this.updateFree(x, dtMs);
       x.up = x.wantUp ? Math.min(1, x.up + step) : Math.max(0, x.up - step);
       if (x.flashMs > 0) x.flashMs = Math.max(0, x.flashMs - dtMs);
-      x.wobbleVel += (-260 * x.wobble - 14 * x.wobbleVel) * dt;
-      x.wobble += x.wobbleVel * dt;
       if (x.behaviour === 'moving') {
         x.travel += (x.def.moveSpeed ?? 0) * this.speedMult * (dtMs / 1000);
         const o = shuttle(x.travel, x.def.moveSpan ?? 0);
@@ -202,6 +201,7 @@ export class TargetField {
       if (!ph) { pelletDist.push(Infinity); continue; }
       pelletDist.push(ph.dist);
       const dmg = computeHitDamage(def, stats, ph.zone, ph.dist);
+      this.onImpact?.(this.targets[ph.id - 1] as TargetState, ph.point, dir, dmg, true);
       let hit = acc.get(ph.id);
       if (!hit) {
         hit = { target: this.targets[ph.id - 1] as TargetState, damage: 0, zone: ph.zone, headshot: false, dist: ph.dist, pellets: 0, killed: false, ttkMs: 0, point: ph.point };
@@ -230,6 +230,10 @@ export class TargetField {
         target: x, damage: dmg, zone: 'chest', headshot: false, dist: Math.hypot(p.x - center.x, p.y - center.y, p.z - center.z),
         pellets: 1, killed: false, ttkMs: 0, point: { x: p.x, y: p.y + 1.2, z: p.z },
       };
+      if (this.onImpact) {
+        const l = Math.hypot(p.x - center.x, p.z - center.z) || 1;
+        this.onImpact(x, hit.point, { x: (p.x - center.x) / l, y: 0, z: (p.z - center.z) / l }, dmg, false);
+      }
       this.applyHit(hit);
       out.push(hit);
     }
@@ -242,7 +246,6 @@ export class TargetField {
     x.lastHitAt = this.now;
     x.flashMs = FLASH_MS;
     x.flashHead = hit.headshot;
-    x.wobbleVel += Math.min(5, 1.2 + hit.damage / 40);
     if (this.invulnerable) return;
     x.hp -= hit.damage;
     if (x.hp > 0) return;

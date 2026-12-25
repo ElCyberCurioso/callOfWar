@@ -31,6 +31,7 @@ for o in his.values():
 for o in lows:
     K.finish_normals(o, 1.05)
     K.triangulate(o)
+    K.drop_slivers(o)
     K.smart_uv(o, 1.1)
     o.hide_render = True
 K.pack(lows, float(zf.arg('margin', '0.0014')), lambda o: o.get('density', 1.0))
@@ -38,7 +39,7 @@ print(f'UV {time.time()-T0:.0f} s', flush=True)
 ctx = set(zf.arg('context', '').split(','))
 ex = float(zf.arg('ex', '0.0025'))
 ims = K.bake([(his[o['part']], o, o.get('ex', ex)) for o in lows], int(zf.arg('size', '2048')), NAME, ex, float(zf.arg('dist', '0.008')),
-             margin=5, context=[o for o in his.values() if o['group'] in ctx], samples=int(zf.arg('samples', '3')), gap=float(zf.arg('gap', '0.001')))
+             margin=5, context=[o for o in his.values() if o['group'] in ctx or 'todo' in ctx], samples=int(zf.arg('samples', '3')), gap=float(zf.arg('gap', '0.001')))
 for k, im in ims.items():
     im.filepath_raw = os.path.join(BUILD, f'{NAME}_{k}.png'); im.file_format = 'PNG'; im.save(); im.pack()
 gm = K.baked_material(NAME, ims)

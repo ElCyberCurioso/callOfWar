@@ -23,7 +23,8 @@ import type { AttachmentDef, AttachmentSlot, CamoDef, WeaponDef } from '@zf/shar
 import type { AssetManager } from '../engine/assets';
 import { WeaponGeo } from './weapon/wgeo';
 import { buildHandgun, buildLongGun, type ActionKind, type Anchor, type AttachSet, type WeaponLayout } from './weapon/bodies';
-import { SHARED_PARTS, bakedGeometry, bakedMesh, bakedModelOf, bakedParts, bakedWeaponMaterial, sharedModel, type BakedModel } from './weapon/baked';
+import { bakedGeometry, bakedMesh, bakedModelOf, bakedParts, bakedWeaponMaterial, partModels, type BakedModel, type PartRef, type PartSource } from './weapon/baked';
+import { Eyepiece } from './weapon/eyepiece';
 import { bodyMaterial, layerUvScale, weaponMaterials, type ReticleKind, type WeaponLayer, type WeaponMaterialSet } from './weapon/wmat';
 
 export type { ActionKind, WeaponLayout } from './weapon/bodies';
@@ -96,6 +97,8 @@ export interface WeaponMesh {
   setTriggerT(t: number): void;
   /** Magazine offset in weapon space (m / rad) from its seated position. */
   setMagOffset(x: number, y: number, z: number, rx?: number, rz?: number): void;
+  /** View through a magnified optic: `ads` 0..1 and where the axis of the eye crosses the lens (m, weapon space). */
+  setEyepiece(ads: number, x: number, y: number): void;
   /** Laser beam length in metres (when a laser is mounted). */
   setLaserLength(m: number): void;
   setLightsEnabled(on: boolean): void;
@@ -146,7 +149,7 @@ export function buildWeaponMesh(
   const lod: 0 | 1 = opts.lod ?? 0;
   const att = attachSet(attachments);
   const tag = `${def.id}#${++weaponCounter}`;
-  const reticleKind: ReticleKind | null = att.optic?.reticle ?? (att.optic ? 'dot' : null);
+  const reticleKind: ReticleKind | null = att.optic?.reticle ?? (att.optic ? 'dot' : def.model.body === 'sniper' ? 'scope' : null);
   const mats: WeaponMaterialSet = weaponMaterials(assets, def.model.primaryColor, def.model.secondaryColor, camo, reticleKind, att.extra?.laser ? 'laser' : att.extra?.flashlight ? 'light' : 'tritium');
   const matOf = (l: WeaponLayer): Material | null => {
     switch (l) {
@@ -181,8 +184,8 @@ export function buildWeaponMesh(
   }, mats.body instanceof StandardMaterial ? baseOf : null);
   // weapons modelled in Blender: the builder leaves out what the model brings and names its groups
   const baked = mats.body instanceof StandardMaterial ? null : bakedModelOf(assets, def.id, lod);
-  const shared = baked && sharedModel(assets, lod);
-  const parts = baked && bakedParts(baked, shared);
+  const models = baked && partModels(assets, baked, lod);
+  const parts = models && bakedParts(models);
   const groups = parts?.used;
   const body = def.model.body;
   const layout = body === 'pistol' || body === 'revolver' || body === 'machine_pistol' ? buildHandgun(wg, def, att, parts) : buildLongGun(wg, def, att, parts);
@@ -227,8 +230,8 @@ export function buildWeaponMesh(
   let boltNode: TransformNode | null = null;
   let triggerNode: TransformNode | null = null;
   const boltTravel = BOLT_TRAVEL[body] ?? 0.058;
-  if (baked && parts && groups) {
-    const add = (part: string, names: string[], parent: TransformNode, pivot: { x: number; y: number; z: number }, model: BakedModel = baked): void => {
+  if (baked && models && parts && groups) {
+    const add = (part: string, names: PartRef[], parent: TransformNode, pivot: { x: number; y: number; z: number }, model: BakedModel = baked): void => {
       for (const [kind, data] of bakedGeometry(model.doc, names, lod, pivot)) {
         const mesh = bakedMesh(`weapon:${tag}:baked:${part}:${kind}`, scene, data, bakedWeaponMaterial(assets, model, kind, model === baked ? camo : null));
         mesh.parent = parent;
@@ -247,16 +250,16 @@ export function buildWeaponMesh(
     };
     const left = new Set(groups);
     const take = (...names: string[]): string[] => names.filter((g) => left.delete(g));
-    add('mag', take('cargador', 'base_plus'), magNode, layout.magPivot);
-    // accessories of the rifle's file, moved to where this weapon mounts them
-    if (shared) {
-      for (const g of take(...SHARED_PARTS)) {
-        const at = parts.at.get(g) ?? { y: 0, z: 0 };
-        const cover = g === 'punto_rojo' && layout.action.kind === 'cover';
-        const rest = cover ? layout.action.pivot : { x: 0, y: 0, z: 0 };
-        add(g, [g], cover ? actionNode : root, { x: rest.x, y: rest.y - at.y, z: rest.z - at.z }, shared);
-      }
+    // what the attachments mount or move, by the node it hangs from and the file it comes from
+    const placed = (node: 'root' | 'action' | 'mag', src: PartSource): PartRef[] => parts.placed.filter((p) => p.src === src && (p.at.node ?? 'root') === node);
+    for (const src of ['acc', 'rifle', 'mag'] as const) {
+      const model = models[src];
+      if (!model) continue;
+      add(src, placed('root', src), root, Vector3.ZeroReadOnly, model);
+      add(src, placed('action', src), actionNode, layout.action.pivot, model);
+      add(src, placed('mag', src), magNode, layout.magPivot, model);
     }
+    add('mag', [...take('cargador', 'base_plus'), ...placed('mag', 'gun')], magNode, layout.magPivot);
     const pivot = layout.action.pivot;
     if (opts.viewmodel) {
       // first person: bolt, action and trigger move
@@ -266,7 +269,7 @@ export function buildWeaponMesh(
       triggerNode = child('trigger', layout.trigger);
       add('trigger', take('gatillo'), triggerNode, layout.trigger);
     } else if (THIRD_PERSON_ACTIONS.includes(layout.action.kind)) add('action', take('palanca', 'miras_corredera'), actionNode, pivot);
-    add('static', [...left], root, Vector3.ZeroReadOnly);
+    add('static', [...left, ...placed('root', 'gun')], root, Vector3.ZeroReadOnly);
   }
 
   // ------------------------------------------------------------------ anchors
@@ -275,6 +278,12 @@ export function buildWeaponMesh(
   const sight = anchorNode(`weapon:${tag}:sight`, scene, root, layout.sightEye);
   const gripR = anchorNode(`weapon:${tag}:gripR`, scene, root, layout.gripR);
   const gripL = anchorNode(`weapon:${tag}:gripL`, scene, root, layout.gripL);
+  // the speed loader is in a pocket until the reload brings it out
+  const loader = body === 'revolver' ? magNode.getChildMeshes(true) : [];
+  const showLoader = (on: boolean): void => {
+    for (const m of loader) m.isVisible = on;
+  };
+  showLoader(false);
   const magHand = anchorNode(`weapon:${tag}:magHand`, scene, magNode, layout.magHand, layout.magPivot);
   const actionHandParent = hasActionGeo && layout.action.kind !== 'cylinder' ? actionNode : root;
   const actionHand = anchorNode(`weapon:${tag}:actionHand`, scene, actionHandParent, layout.actionHand, actionHandParent === actionNode ? layout.action.pivot : undefined);
@@ -285,6 +294,12 @@ export function buildWeaponMesh(
   for (const k of Object.keys(layout.slotAnchors) as AttachmentSlot[]) {
     slotAnchors[k] = anchorNode(`weapon:${tag}:slot:${k}`, scene, root, layout.slotAnchors[k]);
   }
+
+  // looked through: the inside of the tube disappears and the world is seen in the lens
+  const eyepiece = opts.viewmodel && layout.eyepiece
+    ? new Eyepiece(scene, assets, `weapon:${tag}`, root, { x: 0, y: layout.sightAxisY, z: layout.eyepiece.z }, layout.eyepiece.r, meshes.filter((m) => (m.metadata as { layer?: string } | null)?.layer === 'glass'), opts.layerMask)
+    : null;
+  if (eyepiece) meshes.push(...eyepiece.meshes);
 
   // ------------------------------------------------------------------ laser + flashlight
   let laserBeam: Mesh | undefined;
@@ -400,12 +415,16 @@ export function buildWeaponMesh(
     },
     setMagOffset(x: number, y: number, z: number, rx = 0, rz = 0): void {
       magNode.position.set(magRest.x + x, magRest.y + y, magRest.z + z);
+      if (body === 'revolver') showLoader(Math.abs(x) + Math.abs(y) + Math.abs(z) > 0.012);
       if (rx !== 0 || rz !== 0) {
         magNode.rotationQuaternion ??= new Quaternion();
         Quaternion.RotationYawPitchRollToRef(0, rx, rz, magNode.rotationQuaternion);
       } else if (magNode.rotationQuaternion) {
         magNode.rotationQuaternion.set(0, 0, 0, 1);
       }
+    },
+    setEyepiece(ads: number, x: number, y: number): void {
+      eyepiece?.update(ads, x, y);
     },
     setLaserLength(m: number): void {
       beamLen = Math.max(0.05, m);

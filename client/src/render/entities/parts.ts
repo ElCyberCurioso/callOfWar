@@ -14,11 +14,13 @@
  */
 import { Color4 } from '@babylonjs/core/Maths/math.color';
 import type { Matrix } from '@babylonjs/core/Maths/math.vector';
-import type { Mesh } from '@babylonjs/core/Meshes/mesh';
+import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import type { Material } from '@babylonjs/core/Materials/material';
 import type { Scene } from '@babylonjs/core/scene';
 import '@babylonjs/core/Meshes/thinInstanceMesh';
+import type { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
 import { GeoBatch, type PartOpts } from '../geo';
+import type { EntityModelId, EntityModels } from './baked';
 import { vertexColor, type PropMat } from '../props/common';
 
 export type ColorKey = 'ally' | 'enemy' | 'neutral';
@@ -38,8 +40,15 @@ export class PartPool {
   private n = 0;
   private cap: number;
 
-  constructor(scene: Scene, name: string, geo: GeoBatch, material: Material, colors: boolean, initial = 8) {
-    const mesh = geo.build(name, scene, material, null, { colors });
+  constructor(scene: Scene, name: string, geo: GeoBatch | VertexData, material: Material, colors: boolean, initial = 8) {
+    let mesh: Mesh | null;
+    if (geo instanceof GeoBatch) mesh = geo.build(name, scene, material, null, { colors });
+    else {
+      mesh = new Mesh(name, scene);
+      geo.applyToMesh(mesh);
+      mesh.material = material;
+      mesh.receiveShadows = true;
+    }
     if (!mesh) throw new Error(`empty part ${name}`);
     mesh.isPickable = false;
     mesh.alwaysSelectAsActiveMesh = true;
@@ -121,12 +130,23 @@ export class TplCtx {
   readonly glowRel = new GeoBatch(1);
   readonly glowFix = new Map<string, GeoBatch>();
   readonly fx = new Map<FxMat, GeoBatch>();
+  /** Geometry of the Blender models, by file. */
+  readonly baked = new Map<EntityModelId, string[]>();
   private readonly white: PartOpts;
 
-  constructor(readonly cheap: boolean) {
+  constructor(readonly cheap: boolean, private readonly models: EntityModels | null = null) {
     this.white = { color: new Color4(1, 1, 1, 1) };
   }
 
+  /**
+   * Takes the solid parts from groups of a Blender model. False when it is not loaded: the caller then builds them.
+   * The builder still adds whatever glows or carries the colour of the team.
+   */
+  m(file: EntityModelId, ...groups: string[]): boolean {
+    if (!this.models?.has(file, groups)) return false;
+    this.baked.set(file, [...(this.baked.get(file) ?? []), ...groups]);
+    return true;
+  }
   /** Solid batch (vertex colours baked: pass ctx.c(hex)). Materials collapse into paint / metal. */
   b(m: PropMat): GeoBatch {
     const k = bucketOf(m);
@@ -167,10 +187,13 @@ export class TplCtx {
   readonly k: PartOpts = { uvMode: 'keep' };
 }
 
+export type TemplateBuilder = (t: TplCtx) => void;
+
 export interface PartMaterials {
   prop(m: PropMat): Material;
   emissive(hex: string): Material;
   fx(kind: FxMat, key: ColorKey): Material;
+  baked: EntityModels | null;
   /** Relation colour in vertex-colour space (baked into tinted parts). */
   keyColor(key: ColorKey): Color4;
   /** Called for every new pool mesh (shadow / glow registration). */
@@ -188,6 +211,7 @@ export class Template {
   ];
   private readonly hasSolid: boolean[];
   private readonly hasTint: boolean[];
+  private readonly bakedPools: PartPool[] = [];
   private readonly glowFix: PartPool[] = [];
   private readonly glowPools: Array<PartPool | null> = [null, null, null];
   private readonly fxPools = new Map<string, PartPool>();
@@ -202,11 +226,15 @@ export class Template {
   ) {
     this.hasTint = BUCKETS.map((b) => !(ctx.tinted.get(b)?.isEmpty() ?? true));
     this.hasSolid = BUCKETS.map((b, i) => (this.hasTint[i] as boolean) || !(ctx.solid.get(b)?.isEmpty() ?? true));
+    for (const [file, groups] of ctx.baked) {
+      const geo = mats.baked?.geometry(file, groups);
+      if (geo) this.bakedPools.push(this.pool(`${id}:m:${file}`, geo, mats.baked!.material(file), false, 'solid'));
+    }
     for (const [hex, g] of ctx.glowFix) if (!g.isEmpty()) this.glowFix.push(this.pool(`${id}:gf:${hex}`, g, mats.emissive(hex), false, 'glow'));
     this.fxKinds = [...ctx.fx.keys()];
   }
 
-  private pool(name: string, g: GeoBatch, mat: Material, colors: boolean, role: 'solid' | 'glow' | 'fx'): PartPool {
+  private pool(name: string, g: GeoBatch | VertexData, mat: Material, colors: boolean, role: 'solid' | 'glow' | 'fx'): PartPool {
     const p = new PartPool(this.scene, `ent:${name}`, g, mat, colors);
     this.all.push(p);
     this.mats.register(p.mesh, role);
@@ -266,6 +294,7 @@ export class Template {
   draw(m: Matrix, key: ColorKey, glow = true, alpha = 1, dim = 1): void {
     const ki = key === 'ally' ? 0 : key === 'enemy' ? 1 : 2;
     for (let bi = 0; bi < 2; bi++) if (this.hasSolid[bi]) this.solidPool(bi, this.hasTint[bi] ? ki : 3).push(m, dim, dim, dim, 1);
+    for (let i = 0; i < this.bakedPools.length; i++) (this.bakedPools[i] as PartPool).push(m, dim, dim, dim, 1);
     if (glow) {
       for (const p of this.glowFix) p.push(m, 1, 1, 1, 1);
       this.glowPool(ki)?.push(m, 1, 1, 1, 1);

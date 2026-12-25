@@ -13,6 +13,7 @@
  *   blacks(map, preset)                 share of crushed / blown pixels seen from the spawn points
  *   perf(map, preset, frames)           draw calls + GPU-synchronised frame time with viewmodel and 6 avatars
  */
+import { ScopeView } from '../../ui/hud/scopeView';
 import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
@@ -38,6 +39,7 @@ import { ViewModel, VIEWMODEL_LAYER, type ViewModelInput } from '../viewmodel';
 import { resolveSunDirection } from '../sky';
 import { addGlowMesh } from '../sceneRegistry';
 import { EntityVisuals } from '../entities';
+import { entityMaps } from '../entities/baked';
 import type { EntityKind } from '@zf/shared/types/game';
 import { getEmissiveMaterial } from '../props/common';
 import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder';
@@ -218,7 +220,7 @@ class CheckRig {
     cam.maxZ = 600;
     cam.fov = horizontalFovToVerticalRad(gfx.fov);
     const map = mapId ? await loadMap(mapId) : null;
-    await Promise.all([assets.loadScans([...(map ? mapScans(map) : []), ...CLOTH_SCANS]), assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props'])]);
+    await Promise.all([assets.loadScans([...(map ? mapScans(map) : []), ...CLOTH_SCANS]), assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props']), assets.loadModels(['accesorios', 'equipo', 'rachas', 'dianas'], undefined, entityMaps(gfx))]);
     const visual = map ? buildMapVisual(scene, map, gfx, assets) : null;
     this.ge.setScene(scene, cam);
     this.stage = { scene, assets, cam, gfx, map, visual, vm: null, avatars: [] };
@@ -402,12 +404,16 @@ class CheckRig {
     for (let i = 0; i < 4; i++) await raf();
   }
 
+  private scope: ScopeView | null = null;
+
   private renderLive(): void {
     const s = this.stage;
     if (!s || !this.live) return;
     for (const a of s.avatars) a.av.update(FRAME_MS, a.st);
     s.visual?.update(FRAME_MS, s.cam.position);
     s.vm?.update(FRAME_MS, this.live);
+    const seen = s.vm?.getAdsInfo();
+    if (seen) (this.scope ??= new ScopeView(document.body)).update(FRAME_MS, { t: this.live.hidden ? 0 : seen.scopeT, radius: seen.scopeRadius, yaw: this.live.lookDeltaYaw, pitch: this.live.lookDeltaPitch, kick: 0, reduceMotion: this.live.reduceMotion });
     s.scene.render();
   }
 

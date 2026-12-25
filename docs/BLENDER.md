@@ -11,6 +11,11 @@ En Git Bash, desde la raíz. Si Blender no está en su carpeta habitual: `export
 |---|---|---|
 | Fusil AX-14, punto rojo y empuñadura delantera | `bash tools/blender/rifle.sh` | `rifle.glb` + 3 WebP |
 | Las otras 17 armas | `bash tools/blender/guns.sh [armas…]` | `<arma>.glb` + 3 WebP por arma |
+| Accesorios de las armas | `bash tools/blender/pack.sh accesorios margin=0.0011 lod=0.22` | `accesorios.glb` + 3 WebP |
+| Cargadores ampliados | `bash tools/blender/pack.sh cargadores lod=0.22` | `cargadores.glb` + 3 WebP |
+| Granadas, dispositivos y habilidades | `HILOS=4 bash tools/blender/pack.sh equipo margin=0.002 dist=0.02` | `equipo.glb` + 3 WebP |
+| Apoyos de racha y bomba | `HILOS=4 bash tools/blender/pack.sh rachas dist=0.15 gap=0.05` | `rachas.glb` + 3 WebP |
+| Muñecos del campo de tiro | `HILOS=4 bash tools/blender/dianas.sh` | `dianas.glb` + 3 WebP |
 | Brazos | `bash tools/blender/arms.sh` | `arms.glb` + 3 WebP |
 | Elementos del mapa | `bash tools/blender/props.sh` | `props.glb` + 3 WebP |
 | Animaciones en primera persona | `blender --background --factory-startup -P tools/blender/fp_anims.py` | `fpanim.glb` |
@@ -45,6 +50,40 @@ están en `FIN`. Cada pieza pertenece a un grupo, y el grupo decide qué hace el
 volumen de la malla de alta con el de la de juego.
 
 Cada partida descarga las armas propias y las de los demás jugadores, no las 18. Si una llega tarde, se ve la procedural y se cambia al terminar.
+
+## Accesorios (`accesorios.py`, `cargadores.py`)
+
+Un grupo por accesorio, modelado en su propio origen: el punto donde se monta. `client/src/render/weapon/bodies.ts` lo coloca en cada arma y, si hace
+falta, estira el tramo liso (cañones, tubo de la escopeta) sin deformar la boca ni las roscas. `weaponModelIds` dice qué ficheros necesita un arma con lo
+que lleva puesto; mientras llegan se dibuja la versión por código.
+
+- El punto rojo y el asidero vertical están en `rifle.glb`. Los francotiradores traen una mira de fábrica (`mira_serie`) cuando no llevan otra.
+- **Miras con lente** (`weapon/eyepiece.ts`): la lente deja ver el mundo a través del tubo, con una sombra que se abre al acercar el ojo y se carga hacia
+  un lado si el arma se desalinea.
+- **Vista completa de la mira** (`ui/hud/scopeView.ts`): funde desde el arma con el mismo radio de lente. La sombra va detrás del giro y del retroceso;
+  con el movimiento reducido se queda quieta. La retícula es la misma en los dos sitios (`drawScopeReticle`).
+- El cargador rápido del revólver solo se ve durante la recarga.
+
+Antes de empaquetar las UV, `baking.py` quita los triángulos sin superficie y encoge las islas desproporcionadas; si aun así el mapa queda por debajo del
+25 %, el horneado se detiene.
+
+## Equipo, apoyos y muñecos (`equipo.py`, `rachas.py`, `dianas.py`)
+
+Cada pieza que se mueve es un grupo con el origen en su bisagra; el juego la anima por código según el estado de la simulación. Lo que brilla o lleva el
+color del equipo lo pone el juego encima (`client/src/render/entities/`).
+
+| Qué | Cómo se mueve |
+|---|---|
+| Granadas | la mano enseña la que se lanza, saca la anilla y la suelta (`weapon/heldGrenade.ts`); en el aire salta la palanca |
+| Mina, sensor, señuelo, botiquín, munición, barrera | se despliegan al apoyarse; la barrera se abolla y se agujerea según la vida que le queda |
+| Torreta, dron de combate, cañonero | giran hacia donde han dado sus balas y retroceden en cada tiro (`EntityVisuals.fired`) |
+| Drones y suministros | se inclinan con la velocidad; la caja baja en paracaídas |
+| Bomba | plantada, abre la tapa y su pantalla enseña la cuenta real de la ronda |
+| Muñecos | se estremecen hacia donde empuja la bala, guardan las marcas, caen sobre su bisagra y se levantan; los móviles van en vagoneta |
+
+- La simulación lanza la granada al pulsar la tecla, pero la mano se abre 0,27 s después: hasta entonces la propia no se dibuja, y luego sale de la mano
+  y alcanza a la simulada (`EntityVisuals.throwing`). Su recorrido real no cambia.
+- La silueta del muñeco y sus zonas de impacto difieren como mucho 24 mm: las zonas son las mismas que las de un jugador.
 
 ## Primera persona: qué se anima
 

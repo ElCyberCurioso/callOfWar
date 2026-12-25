@@ -80,7 +80,7 @@ real los enemigos desaparecían en los mapas de noche.
 
 ### Modelos de Blender (`tools/blender/`, `client/public/models/`)
 
-Soldado, las 18 armas, brazos en primera persona y módulos del mapa: modelados, con materiales procedurales y horneados a un atlas
+Soldado, las 18 armas y sus accesorios, brazos en primera persona, granadas y equipo, apoyos, dianas y módulos del mapa: modelados, con materiales procedurales y horneados a un atlas
 por modelo (color, normal, AO/rugosidad/metal) de 2048 px, o de 1024 en 17 de las armas. Proceso y comandos: [BLENDER.md](BLENDER.md). El preset `verylow`, o un
 modelo que no se descargue, usa la geometría procedural de antes.
 
@@ -162,6 +162,6 @@ La oclusión en rincones sale del volumen de luz, así que existe desde `low` au
 
 - Las siluetas de los edificios siguen siendo cajas: el parallax da profundidad dentro de la superficie, no en el borde.
 - Un solo rebote y luz estática: las explosiones y los destellos no rebotan.
-- De los accesorios, solo el punto rojo y la empuñadura vertical están modelados en Blender; los demás siguen siendo procedurales.
+- Con una mira de aumento se amplía toda la imagen, no solo la lente: dibujar el mundo dos veces costaría la mitad de los fps.
 - El arma no recibe la gradación ni el grano.
 - De lejos, las plantas se ven planas.

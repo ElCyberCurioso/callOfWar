@@ -11,6 +11,7 @@
  * a kind cost one draw call per template part. Colours: ally/self cyan, enemy red, neutral amber.
  * Zone / bomb-site visuals live in {@link ZoneVisuals} (re-exported here).
  */
+import { EQUIPMENT_BY_ID } from '@zf/shared/content/equipment';
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
@@ -25,6 +26,9 @@ import { particleScale, useCheapMaterials, type GraphicsSettings } from '../engi
 import { generateSprite } from '../engine/proceduralTextures';
 import { BillboardSystem } from './effects/billboards';
 import { TEMPLATES } from './entities/models';
+import { EntityModels } from './entities/baked';
+import { createGear, GearVisuals, type Gear } from './entities/gearVisuals';
+import { BOMB_KIT, BOMB_SCREEN } from './entities/streakModels';
 import { KEY_HEX, Template, TplCtx, type ColorKey, type FxMat, type PartMaterials } from './entities/parts';
 import { runAll, type Steps } from '../core/slices';
 import { getEmissiveMaterial, getPropMaterial, vertexColor, type PropMat } from './props/common';
@@ -44,9 +48,48 @@ const SCOPE = 'entities';
 const PI = Math.PI;
 const TAU = PI * 2;
 
-const CANISTERS: ReadonlySet<string> = new Set(['incendiary', 'smoke', 'flash', 'emp', 'decoy']);
+/** What the animated streaks remember between frames. */
+interface Motion {
+  /** Slow velocity: its distance to the real one is the acceleration. */
+  sx: number;
+  sz: number;
+  tiltP: number;
+  tiltR: number;
+  spin: number;
+  /** Last change of aim, last shot and number of shots seen. */
+  lookT: number;
+  shotT: number;
+  shots: number;
+  /** World aim of the last shot, and the smoothed gun angles. */
+  aimYaw: number;
+  aimPitch: number;
+  gunYaw: number;
+  gunPitch: number;
+  /** Idle sweep of the turret, or how much a crate still swings. */
+  sweep: number;
+}
+
+const BOMB_MS = 40000;
+/** Bars of each digit (a..g), bit 0 = a; 10 = dash. */
+const SEVEN_SEG: readonly number[] = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111, 64];
+/** Folded angle of a turret leg (it hangs straight down) and its length. */
+const LEG_FOLD = 0.927;
+const LEG_LEN = 0.75;
+
+function motion(now: number): Motion {
+  return { sx: 0, sz: 0, tiltP: 0, tiltR: 0, spin: 0, lookT: now, shotT: -10, shots: 0, aimYaw: 0, aimPitch: 0, gunYaw: 0, gunPitch: 0, sweep: 0 };
+}
+
+/** Smoothstep of a time over its length. */
+function ease(t: number, len: number): number {
+  const k = t <= 0 ? 0 : t >= len ? 1 : t / len;
+  return k * k * (3 - 2 * k);
+}
 
 interface Ent {
+  motion: Motion;
+  /** Memory of the throwables and deployables. */
+  gear: Gear | null;
   id: number;
   kind: EntityKind;
   rel: Relation;
@@ -77,9 +120,10 @@ interface Ent {
   timeLeft: number;
   born: number;
   phase: number;
-  tumble: number;
   trailAcc: number;
   landedT: number;
+  /** Still in the thrower's hand until this time (own throws only); 0 = not held. */
+  heldUntil: number;
 }
 
 function angDiff(a: number, b: number): number {
@@ -117,6 +161,9 @@ function noise(t: number): number {
 }
 
 export class EntityVisuals {
+  /** Own throw in progress: when the hand opens (clock of `update`) and where it is. */
+  private releaseAt = 0;
+  private readonly hand = { x: 0, y: 0, z: 0 };
   private gfx: GraphicsSettings;
   private cheap: boolean;
   private readonly ents = new Map<number, Ent>();
@@ -128,6 +175,8 @@ export class EntityVisuals {
   private keyCol: Record<ColorKey, Color4>;
   private readonly trail: BillboardSystem;
   private readonly mats: PartMaterials;
+  private models: EntityModels;
+  private readonly gear: GearVisuals;
   private time = 0;
   private disposed = false;
   // scratch
@@ -136,6 +185,9 @@ export class EntityVisuals {
   private readonly mC = new Matrix();
   private readonly mD = new Matrix();
   private readonly mS = new Matrix();
+  private readonly mE = new Matrix();
+  private readonly mF = new Matrix();
+  private readonly vA = new Vector3();
 
   constructor(
     readonly scene: Scene,
@@ -159,7 +211,9 @@ export class EntityVisuals {
     this.fxTex.stripes.vScale = 14;
     this.fxTex.hex.uScale = 10;
     this.fxTex.hex.vScale = 5;
+    this.models = new EntityModels(assets, gfx);
     this.mats = {
+      baked: this.models,
       prop: (m: PropMat): Material => getPropMaterial(this.assets, SCOPE, m, this.gfx),
       emissive: (hex: string): Material => getEmissiveMaterial(this.assets, SCOPE, hex, 2.2, this.gfx),
       fx: (kind: FxMat, key: ColorKey): Material => this.fxMaterial(kind, key),
@@ -171,6 +225,7 @@ export class EntityVisuals {
       },
     };
     this.trail = new BillboardSystem(scene, 'ent:trail', assets.sprite('smoke'), { capacity: 256, blend: 'alpha', sort: true, alphaIndex: 38 });
+    this.gear = new GearVisuals(scene, (id) => this.tpl(id), this.trail);
   }
 
   private makeKeyColors(): Record<ColorKey, Color4> {
@@ -230,7 +285,7 @@ export class EntityVisuals {
   private tpl(id: string): Template {
     let t = this.templates.get(id);
     if (t) return t;
-    const ctx = new TplCtx(this.cheap);
+    const ctx = new TplCtx(this.cheap, this.models);
     const build = TEMPLATES[id] ?? TEMPLATES['frag'];
     build?.(ctx);
     t = new Template(this.scene, id, ctx, this.mats);
@@ -283,9 +338,11 @@ export class EntityVisuals {
         timeLeft: s.timeLeftMs ?? -1,
         born: now,
         phase: ((s.id * 0.6180339887) % 1) * TAU,
-        tumble: 0,
         trailAcc: 0,
         landedT: s.kind === 'supply_drop' && (s.state ?? 0) !== ES_FALLING ? now - 10 : -1,
+        heldUntil: relation === 'self' && now < this.releaseAt && s.kind in EQUIPMENT_BY_ID ? this.releaseAt : 0,
+        motion: motion(now),
+        gear: createGear(s.kind, s.state ?? 0, s.timeLeftMs ?? -1, s.hp ?? 1),
       };
       if (s.kind === 'strike_missile') e.vy = -70;
       this.ents.set(s.id, e);
@@ -314,6 +371,7 @@ export class EntityVisuals {
       e.lastT = now;
       e.rel = relation;
       e.key = key;
+      if (Math.abs(angDiff(s.yaw ?? e.tyaw, e.tyaw)) + Math.abs((s.pitch ?? e.tpitch) - e.tpitch) > 0.004) e.motion.lookT = now;
       if (s.yaw !== undefined) e.tyaw = s.yaw;
       if (s.pitch !== undefined) e.tpitch = s.pitch;
       if (s.hp !== undefined) e.hp = s.hp;
@@ -326,6 +384,43 @@ export class EntityVisuals {
       }
       e.timeLeft = s.timeLeftMs ?? -1;
     }
+  }
+
+  /**
+   * A streak has fired (`shot` event whose weaponId is an entity kind): recoil, spinning barrels, flash, and its guns
+   * turn to the point they hit. The event names the owner, so the shooter is the nearest entity of that kind.
+   */
+  fired(kind: string, from: Readonly<{ x: number; y: number; z: number }>, to?: Readonly<{ x: number; y: number; z: number }>): void {
+    let best: Ent | null = null;
+    let bd = 36;
+    for (let i = 0; i < this.list.length; i++) {
+      const e = this.list[i] as Ent;
+      if (e.kind !== kind) continue;
+      const d = (e.tx - from.x) ** 2 + (e.ty - from.y) ** 2 + (e.tz - from.z) ** 2;
+      if (d < bd) {
+        bd = d;
+        best = e;
+      }
+    }
+    if (!best) return;
+    const m = best.motion;
+    m.shotT = m.lookT = this.time;
+    m.shots++;
+    if (to) {
+      m.aimYaw = Math.atan2(to.x - from.x, to.z - from.z);
+      m.aimPitch = -Math.atan2(to.y - from.y, Math.hypot(to.x - from.x, to.z - from.z));
+    }
+  }
+
+  /**
+   * The local player is throwing: the simulation launches the object as soon as the key goes down, but the hand opens
+   * `releaseIn` seconds later, at `hand`. Until then their own object stays hidden.
+   */
+  throwing(releaseIn: number, hand: Readonly<{ x: number; y: number; z: number }>): void {
+    this.releaseAt = this.time + releaseIn;
+    this.hand.x = hand.x;
+    this.hand.y = hand.y;
+    this.hand.z = hand.z;
   }
 
   remove(id: number): void {
@@ -384,6 +479,7 @@ export class EntityVisuals {
   setGraphics(gfx: GraphicsSettings): void {
     const cheap = useCheapMaterials(gfx);
     this.gfx = gfx;
+    this.mats.baked = this.models = new EntityModels(this.assets, gfx);
     if (cheap !== this.cheap) {
       this.cheap = cheap;
       this.keyCol = this.makeKeyColors();
@@ -425,6 +521,15 @@ export class EntityVisuals {
     for (const t of this.tplList) t.begin();
     for (let i = 0; i < this.list.length; i++) {
       const e = this.list[i] as Ent;
+      if (e.heldUntil > this.time) continue;
+      if (e.heldUntil > 0) {
+        // it leaves the hand now and catches up with the simulated one
+        e.heldUntil = 0;
+        e.born = this.time;
+        e.x = this.hand.x;
+        e.y = this.hand.y;
+        e.z = this.hand.z;
+      }
       this.integrate(e, dt);
       this.draw(e, dt);
     }
@@ -482,6 +587,45 @@ export class EntityVisuals {
     return out;
   }
 
+  /** out = RotX(pitch) · T(x,y,z). */
+  private pitchM(out: Matrix, pitch: number, x: number, y: number, z: number): Matrix {
+    Matrix.RotationXToRef(pitch, out);
+    out.setTranslationFromFloats(x, y, z);
+    return out;
+  }
+
+  /** Flash of a gun at `z` along its matrix, while the last shot is fresh. */
+  private flash(gun: Matrix, z: number, size: number, e: Ent): void {
+    if (this.time - e.motion.shotT > 0.045) return;
+    const k = size * (0.7 + 0.6 * noise(e.motion.shots + e.id));
+    Matrix.RotationZToRef(e.motion.shots * 2.4, this.mE);
+    Matrix.ScalingToRef(k, k, k, this.mS);
+    this.mE.multiplyToRef(this.mS, this.mF);
+    this.mF.setTranslationFromFloats(0, 0, z);
+    this.tpl('gun_flash').draw(this.child(this.mF, gun, this.mE), e.key, true);
+  }
+
+  /** Remaining time on the screen of the bomb (m:ss), or dashes when the server does not send it. */
+  private bombClock(M: Matrix, ms: number): void {
+    const seg = this.tpl('bomb_seg');
+    const S = BOMB_SCREEN;
+    const left = Math.max(0, Math.ceil(ms / 1000));
+    for (let d = 0; d < 3; d++) {
+      const n = ms < 0 ? 10 : d === 0 ? Math.floor(left / 60) % 10 : d === 1 ? Math.floor((left % 60) / 10) : left % 10;
+      const bits = SEVEN_SEG[n] as number;
+      const cx = S.x + 0.036 - (d === 0 ? 0 : 0.034 + (d - 1) * 0.026);
+      for (let i = 0; i < 7; i++) {
+        if (!(bits & (1 << i))) continue;
+        const flat = i === 0 || i === 3 || i === 6;
+        const u = flat ? 0 : i < 3 ? 0.5 : -0.5;
+        const v = i === 0 ? 0.5 : i === 3 ? -0.5 : i === 6 ? 0 : i === 1 || i === 5 ? 0.25 : -0.25;
+        this.yawM(this.mB, flat ? 0 : PI / 2, cx - u * S.w, S.y, S.z - v * S.h, flat ? S.w * 0.8 : S.h * 0.4);
+        seg.draw(this.child(this.mB, M, this.mC), 'neutral', true);
+      }
+    }
+    for (let i = -1; i <= 1; i += 2) seg.draw(this.child(this.yawM(this.mB, 0, S.x + 0.019, S.y, S.z + i * 0.006, 0.0034), M, this.mC), 'neutral', true);
+  }
+
   private blink(hz: number, duty: number, phase: number): boolean {
     const t = this.time * hz + phase;
     return t - Math.floor(t) < duty;
@@ -494,109 +638,8 @@ export class EntityVisuals {
     const disabled = e.state === ES_DISABLED;
     const t = this.time;
     const age = t - e.born;
+    if (this.gear.draw(e, t, dt, particleScale(this.gfx))) return;
     switch (e.kind) {
-      case 'frag':
-      case 'sticky':
-      case 'stun':
-      case 'incendiary':
-      case 'smoke':
-      case 'flash':
-      case 'emp':
-      case 'decoy': {
-        const speed = Math.hypot(e.vx, e.vy, e.vz);
-        const flying = speed > 1.5;
-        if (flying) e.tumble += dt * Math.min(18, speed * 1.2);
-        const canister = CANISTERS.has(e.kind);
-        const roll = flying ? e.tumble * 0.7 : canister ? PI / 2 : 0;
-        const pitch = flying ? e.tumble : 0;
-        const yaw = flying ? e.heading : e.phase;
-        const yOff = !flying && canister ? -0.035 : 0;
-        const M = this.yprM(this.mA, yaw, pitch, roll, e.x, e.y + yOff, e.z);
-        let glow = !disabled;
-        if (e.kind === 'frag' || e.kind === 'sticky') glow = glow && this.blink(e.timeLeft > 0 && e.timeLeft < 1000 ? 8 : 2.5, 0.5, e.phase);
-        else if (e.kind === 'decoy') glow = glow && (e.state === ES_ACTIVE ? noise(Math.floor(t * 14) + e.id) > 0.45 : this.blink(1, 0.3, e.phase));
-        this.tpl(e.kind).draw(M, key, glow);
-        break;
-      }
-      case 'prox_mine':
-      case 'remote_charge':
-      case 'motion_sensor': {
-        const M = this.yawM(this.mA, e.phase, e.x, e.y, e.z);
-        let glow = !disabled;
-        if (e.kind === 'prox_mine') {
-          if (e.state === ES_TRIGGERED) glow = glow && this.blink(12, 0.5, 0);
-          else if (e.state === ES_ARMED) glow = glow && this.blink(0.8, 0.15, e.phase);
-          else glow = glow && this.blink(2, 0.5, e.phase);
-        } else if (e.kind === 'remote_charge') glow = glow && this.blink(e.state === ES_ARMED ? 1 : 3, 0.25, e.phase);
-        this.tpl(e.kind).draw(M, key, glow);
-        if (e.kind === 'motion_sensor' && !disabled) {
-          const spin = this.yawM(this.mB, t * 3, 0, 0.21, 0);
-          this.tpl('sensor_ring').draw(this.child(spin, M, this.mC), key, true);
-          if (e.state === ES_ARMED || e.state === ES_ACTIVE) {
-            const p = (t * 0.5 + e.phase) % 1;
-            const r = 0.5 + p * 9;
-            this.tpl('ring_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.05, e.z, r, 1, r), key, true, (1 - p) * 0.55);
-          }
-        }
-        break;
-      }
-      case 'barrier': {
-        // collision is axis-aligned: snap like barrierBox (facing ±Z → spans X)
-        const alongX = Math.abs(Math.cos(e.yaw)) > 0.5;
-        const deploy = Math.min(1, age / 0.35);
-        const sy = 0.05 + 0.95 * deploy * deploy * (3 - 2 * deploy);
-        const M = this.yawM(this.mA, alongX ? 0 : PI / 2, e.x, e.y, e.z, 1, sy, 1);
-        const r = e.maxHp > 0 ? Math.max(0, e.hp / e.maxHp) : 1;
-        const dim = 0.55 + 0.45 * Math.min(1, r * 1.4);
-        const glow = !disabled && (r > 0.33 || noise(Math.floor(t * 18) + e.id) > 0.3);
-        this.tpl('barrier').draw(M, key, glow, 1, dim);
-        if (r < 0.66) this.tpl('barrier_dmg1').draw(M, key, false);
-        if (r < 0.33) this.tpl('barrier_dmg2').draw(M, key, false);
-        break;
-      }
-      case 'med_station': {
-        const M = this.yawM(this.mA, e.yaw, e.x, e.y, e.z);
-        this.tpl('med_station').draw(M, key, !disabled);
-        if (!disabled) {
-          const R = 5;
-          this.tpl('ring_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.04, e.z, R, 1, R), key, true, 0.45 + 0.15 * Math.sin(t * 2.5));
-          const p = (t / 1.6 + e.phase) % 1;
-          const r = 0.4 + p * (R - 0.4);
-          this.tpl('ring_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.05, e.z, r, 1, r), key, true, (1 - p) * 0.5);
-        }
-        break;
-      }
-      case 'supply_box': {
-        const M = this.yawM(this.mA, e.yaw, e.x, e.y, e.z);
-        this.tpl('supply_box').draw(M, key, !disabled);
-        break;
-      }
-      case 'jammer_field': {
-        const M = this.yawM(this.mA, e.baseYaw, e.x, e.y, e.z);
-        this.tpl('jammer_device').draw(M, key, !disabled);
-        const dish = this.yawM(this.mB, disabled ? 0.3 : t * 2.2, 0, 1.0, 0);
-        this.tpl('jammer_dish').draw(this.child(dish, M, this.mC), key, !disabled);
-        if (!disabled) {
-          const g = Math.min(1, age / 0.6);
-          const R = 15 * (1 - (1 - g) * (1 - g));
-          this.tpl('dome_fx').draw(this.yawM(this.mB, t * 0.05, e.x, e.y, e.z, R, R, R), key, true, 0.24 + 0.05 * Math.sin(t * 1.7));
-          this.tpl('ring_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.05, e.z, R, 1, R), key, false, 0.55);
-        }
-        break;
-      }
-      case 'holo_decoy': {
-        const M = this.yawM(this.mA, e.yaw, e.x, e.y, e.z);
-        this.tpl('holo_base').draw(M, key, true);
-        if (!disabled) {
-          const g = Math.min(1, age / 0.3);
-          const glitch = noise(Math.floor(t * 9) + e.id) > 0.9;
-          const jx = glitch ? (noise(t * 31) - 0.5) * 0.08 : 0;
-          const B = this.yawM(this.mB, e.yaw, e.x + jx, e.y + 0.07, e.z, 1, g, 1);
-          const a = (0.42 + 0.12 * Math.sin(t * 23 + e.phase)) * (glitch ? 0.5 : 1);
-          this.tpl('holo_body').draw(B, key, true, a);
-        }
-        break;
-      }
       case 'ping_marker': {
         const fade = e.timeLeft >= 0 && e.timeLeft < 600 ? e.timeLeft / 600 : 1;
         const by = e.y + 1.3 + Math.sin(t * 2.4 + e.phase) * 0.08;
@@ -607,18 +650,23 @@ export class EntityVisuals {
         this.tpl('ring_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.04, e.z, r, 1, r), key, false, (1 - p) * 0.8 * fade);
         break;
       }
-      case 'dog_tag': {
-        const y = e.y + Math.sin(t * 2.6 + e.phase) * 0.08;
-        this.tpl('dog_tag').draw(this.yawM(this.mA, t * 2.2 + e.phase, e.x, y, e.z), key, true);
-        break;
-      }
       case 'bomb': {
         const planted = e.state === ES_ARMED || e.state === ES_ACTIVE || e.state === ES_FALLING;
         const M = this.yawM(this.mA, e.baseYaw, e.x, e.y, e.z);
         this.tpl('bomb').draw(M, 'neutral', true);
-        let hz = 0.7;
-        if (planted) hz = e.timeLeft > 0 ? Math.min(8, 1 + 7 * Math.max(0, 1 - e.timeLeft / 40000)) : 2;
-        if (this.blink(hz, 0.3, 0)) this.tpl('bomb_led').draw(M, 'neutral', true);
+        // without a countdown from the server, urgency comes from the time since it was planted
+        const left = e.timeLeft > 0 ? e.timeLeft : BOMB_MS - (t - e.stateT) * 1000;
+        const hz = planted ? Math.min(8, 1 + 7 * Math.max(0, 1 - left / BOMB_MS)) : 0.7;
+        e.motion.spin += dt * hz; // phase of the blink: it speeds up without jumps
+        const on = e.motion.spin % 1 < 0.3;
+        if (this.models.has('rachas', BOMB_KIT)) {
+          // dropped, it is a closed case; planted, the lid opens and the screen lights up
+          const o = planted ? ease(t - e.stateT, 0.7) : 0;
+          this.pitchM(this.mB, -(1.9 * o + 0.12 * Math.sin(o * PI)), 0, 0.105, -0.15);
+          this.tpl('bomb_lid').draw(this.child(this.mB, M, this.mC), 'neutral', true);
+          if (o > 0.6 && (left > 10000 || !on)) this.bombClock(M, e.timeLeft > 0 ? e.timeLeft : -1);
+          if (on) this.tpl('bomb_led').draw(this.child(o > 0.3 ? this.yawM(this.mB, 0, 0.16, 0.12, 0.016, 0.5, 0.5, 0.5) : this.yawM(this.mB, 0, 0, 0.092, 0.151, 0.5, 0.5, 0.5), M, this.mC), 'neutral', true);
+        } else if (on) this.tpl('bomb_led').draw(this.child(this.yawM(this.mB, 0, 0.16, 0.18, 0.1), M, this.mC), 'neutral', true);
         const p = (t * (planted ? 1.2 : 0.7)) % 1;
         const r = 0.3 + p * (planted ? 2.2 : 1.4);
         this.tpl('ring_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.03, e.z, r, 1, r), planted ? key : 'neutral', false, (1 - p) * 0.7);
@@ -627,43 +675,98 @@ export class EntityVisuals {
       case 'scout_drone':
       case 'combat_drone': {
         const big = e.kind === 'combat_drone';
+        const m = e.motion;
         const fy = Math.sin(e.yaw),
           fz = Math.cos(e.yaw);
-        const fwd = e.vx * fy + e.vz * fz;
-        const side = e.vx * fz - e.vz * fy;
-        const pitch = Math.max(-0.3, Math.min(0.3, fwd * 0.05)) + (disabled ? Math.sin(t * 7) * 0.15 : 0);
-        const roll = Math.max(-0.3, Math.min(0.3, -side * 0.05)) + (disabled ? Math.cos(t * 5) * 0.2 : 0);
+        // it leans a little with its speed and a lot when it speeds up, brakes or changes course
+        const ks = 1 - Math.exp(-dt * 3);
+        m.sx += (e.vx - m.sx) * ks;
+        m.sz += (e.vz - m.sz) * ks;
+        const lx = e.vx * 0.028 + (e.vx - m.sx) * 0.07,
+          lz = e.vz * 0.028 + (e.vz - m.sz) * 0.07;
+        const kt = 1 - Math.exp(-dt * 7);
+        m.tiltP += (Math.max(-0.42, Math.min(0.42, lx * fy + lz * fz)) - m.tiltP) * kt;
+        m.tiltR += (Math.max(-0.42, Math.min(0.42, lz * fy - lx * fz)) - m.tiltR) * kt;
+        const shake = big ? 0.004 : 0.006;
+        const pitch = m.tiltP + (disabled ? Math.sin(t * 7) * 0.15 : Math.sin(t * 43 + e.phase) * shake);
+        const roll = m.tiltR + (disabled ? Math.cos(t * 5) * 0.2 : Math.sin(t * 51) * shake);
         const bob = Math.sin(t * 2 + e.phase) * 0.05;
         const M = this.yprM(this.mA, e.yaw, pitch, roll, e.x, e.y + bob, e.z);
         this.tpl(e.kind).draw(M, key, !disabled);
         const off = big ? 0.5 : 0.26;
         const ry = big ? 0.03 : 0.065;
         const rotor = this.tpl(big ? 'rotor_duct' : 'rotor_small');
-        const spinRate = disabled ? 6 : 55;
-        let i = 0;
-        for (let sx = -1; sx <= 1; sx += 2)
-          for (let sz = -1; sz <= 1; sz += 2) {
-            const dir = i++ % 3 === 0 ? 1 : -1;
-            const R = this.yawM(this.mB, (t * spinRate + i) * dir, sx * off, ry, sz * off);
-            rotor.draw(this.child(R, M, this.mC), key, false, 1);
-          }
+        const arm = this.tpl(big ? 'drone_duct' : 'scout_arm');
+        m.spin += dt * (disabled ? 6 : 55 * (0.2 + 0.8 * ease(age, 0.8)));
+        for (let i = 0; i < 4; i++) {
+          // right-front, right-back, left-back, left-front: neighbours turn opposite ways
+          const sx = i < 2 ? off : -off,
+            sz = i === 0 || i === 3 ? off : -off;
+          const a = (i * PI) / 2;
+          arm.draw(this.child(this.yawM(this.mB, a, big ? sx : 0, 0, big ? sz : 0), M, this.mC), key, false);
+          rotor.draw(this.child(this.yawM(this.mB, (m.spin + i) * (i % 2 ? 1 : -1), sx, ry, sz), M, this.mC), key, false, 1);
+        }
+        if (big) {
+          // the pod follows the last target and searches from side to side when there is none
+          const hot = t - m.shotT < 1.2;
+          const gy = hot ? Math.max(-0.7, Math.min(0.7, angDiff(m.aimYaw, e.yaw))) : Math.sin(t * 0.9 + e.phase) * 0.35;
+          const gp = hot ? m.aimPitch - pitch : disabled ? 0.7 : 0.26 + Math.sin(t * 0.6) * 0.1;
+          const kg = 1 - Math.exp(-dt * (hot ? 20 : 4));
+          m.gunYaw += (gy - m.gunYaw) * kg;
+          m.gunPitch += (Math.max(-0.1, Math.min(1.3, gp)) - m.gunPitch) * kg;
+          this.yprM(this.mB, m.gunYaw, m.gunPitch, 0, 0, -0.16, 0.12);
+          const kick = 0.022 * Math.max(0, 1 - (t - m.shotT) / 0.08);
+          Matrix.TranslationToRef(0, 0, -kick, this.mC);
+          this.child(this.mC, this.mB, this.mD);
+          const G = this.child(this.mD, M, this.mC);
+          this.tpl('drone_gun').draw(G, key, false);
+          this.flash(G, 0.56, 0.3, e);
+        } else {
+          // gimbal: it keeps the horizon while the body leans, and scans the ground
+          Vector3.TransformCoordinatesFromFloatsToRef(0, -0.07, 0.15, M, this.vA);
+          const gy = disabled ? 0 : Math.sin(t * 0.7 + e.phase) * 0.95 + Math.sin(t * 1.9 + e.phase) * 0.15;
+          const gp = disabled ? 1.2 : 0.55 + Math.sin(t * 0.43 + e.phase) * 0.3;
+          this.tpl('scout_cam').draw(this.yprM(this.mB, e.yaw + gy, gp, 0, this.vA.x, this.vA.y, this.vA.z), key, !disabled);
+        }
         break;
       }
       case 'auto_turret': {
-        const M = this.yawM(this.mA, e.baseYaw, e.x, e.y, e.z);
+        const m = e.motion;
+        // set down with the legs folded: they open, the column comes down and then the gun wakes up
+        const open = ease(age, 0.55);
+        const fold = LEG_FOLD * (1 - open);
+        const lift = LEG_LEN * Math.cos(LEG_FOLD - fold) - 0.45;
+        const wake = ease(age - 0.5, 0.45);
+        const M = this.yawM(this.mA, e.baseYaw, e.x, e.y + lift, e.z);
         this.tpl('turret_base').draw(M, key, false);
-        const H = this.yawM(this.mB, e.yaw, e.x, e.y + 0.8, e.z);
-        this.tpl('turret_head').draw(H, key, !disabled);
-        const pitch = disabled ? 0.45 : -e.pitch;
-        Matrix.RotationXToRef(pitch, this.mC);
-        this.mC.setTranslationFromFloats(0, 0.14, 0.06);
-        this.tpl('turret_gun').draw(this.child(this.mC, H, this.mD), key, false);
+        const leg = this.tpl('turret_leg');
+        for (let i = 0; i < 3; i++) {
+          Matrix.RotationXToRef(fold, this.mB);
+          this.child(this.mB, this.yawM(this.mC, (i / 3) * TAU + PI / 3, 0, 0.45, 0), this.mD);
+          leg.draw(this.child(this.mD, M, this.mC), key, false);
+        }
+        // nothing to aim at for a while: slow sweep over its sector
+        const quiet = t - m.lookT - 2.5;
+        const seek = !disabled && quiet > 0;
+        const want = seek ? Math.sin(quiet * 0.75) * 0.8 : 0;
+        m.sweep += (want - m.sweep) * (1 - Math.exp(-dt * (seek ? 6 : 10)));
+        const H = this.yawM(this.mB, e.yaw + m.sweep, e.x, e.y + lift + 0.8, e.z);
+        this.tpl('turret_head').draw(H, key, !disabled && wake > 0.4);
+        const aimed = seek ? 0.04 + Math.sin(quiet * 0.5) * 0.06 : -e.pitch;
+        const kg = 1 - Math.exp(-dt * 14);
+        m.gunPitch += ((disabled ? 0.45 : aimed) - m.gunPitch) * kg;
+        const G = this.child(this.pitchM(this.mC, m.gunPitch + (1 - wake) * 0.42, 0, 0.14, 0.06), H, this.mD);
+        this.tpl('turret_gun').draw(G, key, false);
+        Matrix.TranslationToRef(0, 0, -0.045 * Math.max(0, 1 - (t - m.shotT) / 0.085), this.mA);
+        this.tpl('turret_barrel').draw(this.child(this.mA, G, this.mC), key, false);
+        this.flash(G, 0.9, 0.34, e);
         break;
       }
       case 'gunship': {
+        const m = e.motion;
         const heading = Math.hypot(e.vx, e.vz) > 2 ? e.heading : e.yaw;
-        const roll = Math.max(-0.5, Math.min(0.5, -e.turn * 1.6));
-        const M = this.yprM(this.mA, heading, 0.03, roll, e.x, e.y + Math.sin(t * 0.7) * 0.4, e.z);
+        const roll = Math.max(-0.5, Math.min(0.5, -e.turn * 1.6)) + Math.sin(t * 0.9 + e.phase) * 0.012;
+        const M = this.yprM(this.mA, heading, 0.03 + Math.sin(t * 0.55) * 0.008, roll, e.x, e.y + Math.sin(t * 0.7) * 0.4, e.z);
         this.tpl('gunship').draw(M, key, !disabled);
         const prop = this.tpl('gunship_prop');
         for (let sx = -1; sx <= 1; sx += 2) {
@@ -671,11 +774,33 @@ export class EntityVisuals {
           this.mB.setTranslationFromFloats(sx * 4, 0.6, 2.75);
           prop.draw(this.child(this.mB, M, this.mC), key, false, 1);
         }
+        // side guns: down to the centre of the circle it flies, or to the last thing they shot at
+        const hot = t - m.shotT < 1.5;
+        const gy = hot ? Math.max(-0.6, Math.min(0.6, angDiff(m.aimYaw, heading - PI / 2))) : Math.sin(t * 0.5 + e.phase) * 0.18;
+        const gp = hot ? m.aimPitch - roll : disabled ? 0.9 : 0.5 + Math.sin(t * 0.37) * 0.08;
+        const kg = 1 - Math.exp(-dt * (hot ? 9 : 2.5));
+        m.gunYaw += (gy - m.gunYaw) * kg;
+        m.gunPitch += (Math.max(0, Math.min(1, gp)) - m.gunPitch) * kg;
+        // the rotary gun spins up while it fires; the slow one kicks once every eight shots
+        m.tiltP += ((t - m.shotT < 0.4 ? 42 : 0) - m.tiltP) * (1 - Math.exp(-dt * 4));
+        m.spin += dt * m.tiltP;
+        this.yprM(this.mB, m.gunYaw - PI / 2, m.gunPitch, m.spin, -0.78, -0.16, -0.6);
+        const R = this.child(this.mB, M, this.mC);
+        this.tpl('gunship_rot').draw(R, key, false);
+        this.flash(R, 0.92, 0.9, e);
+        if (m.shots % 8 === 1 && t - m.shotT < 0.02) m.tiltR = 1;
+        m.tiltR = Math.max(0, m.tiltR - dt * 2.2);
+        this.yprM(this.mB, m.gunYaw - PI / 2, m.gunPitch, 0, -0.74, -0.16, 1.2);
+        Matrix.TranslationToRef(0, 0, -0.32 * m.tiltR * m.tiltR, this.mC);
+        this.child(this.mC, this.mB, this.mD);
+        this.tpl('gunship_gun').draw(this.child(this.mD, M, this.mC), key, false);
         break;
       }
       case 'strike_marker': {
         const M = this.yawM(this.mA, 0, e.x, e.y, e.z);
-        this.tpl('marker').draw(M, key, this.blink(4, 0.5, 0));
+        // the strobe hurries as the strike gets closer
+        e.motion.spin += dt * Math.min(12, 2 + age * 2.6);
+        this.tpl('marker').draw(M, key, e.motion.spin % 1 < 0.5);
         this.tpl('beam_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.5, e.z, 0.04, 70, 0.04), key, false, 0.7);
         const W = 8;
         this.tpl('ring_fx').draw(this.yawM(this.mB, 0, e.x, e.y + 0.05, e.z, W, 1, W), key, false, 0.45 + 0.25 * Math.sin(t * 6));
@@ -719,7 +844,18 @@ export class EntityVisuals {
           zy = xz * dx - xx * dz,
           zz = xx * dy - xy * dx;
         Matrix.FromValuesToRef(xx, xy, xz, 0, dx, dy, dz, 0, zx, zy, zz, 0, e.x, e.y, e.z, 1, this.mA);
-        this.tpl('missile').draw(this.mA, key, true);
+        // slow roll, tail fins that spring open and a flame that never holds still
+        const M = this.child(this.yawM(this.mB, t * 1.6 + e.phase, 0, 0, 0), this.mA, this.mC);
+        this.tpl('missile').draw(M, key, true);
+        const fin = this.tpl('missile_fin');
+        const shut = 1.45 * (1 - ease(age, 0.22));
+        for (let i = 0; i < 4; i++) {
+          const a = (i * PI) / 2;
+          fin.draw(this.child(this.yawM(this.mB, a + shut, Math.sin(a) * 0.165, -0.95, Math.cos(a) * 0.165), M, this.mD), key, false);
+        }
+        const f = noise(Math.floor(t * 45) + e.id);
+        const fw = 0.8 + 0.35 * f;
+        this.tpl('missile_flame').draw(this.child(this.yawM(this.mB, 0, 0, -1.33, 0, fw, 0.75 + 0.6 * f, fw), M, this.mD), key, true);
         // smoke trail
         e.trailAcc += dt * (40 + 50 * particleScale(this.gfx));
         while (e.trailAcc >= 1) {
@@ -748,19 +884,57 @@ export class EntityVisuals {
       }
       case 'supply_drop': {
         const falling = e.state === ES_FALLING;
-        const M = this.yawM(this.mA, e.baseYaw, e.x, e.y, e.z);
-        this.tpl('drop_crate').draw(M, key, falling ? this.blink(2, 0.5, 0) : true);
+        const m = e.motion;
         const since = e.landedT >= 0 ? t - e.landedT : -1;
-        if (falling || (since >= 0 && since < 1.4)) {
-          const c = falling ? 0 : Math.min(1, since / 1.2);
-          const sy = 1 - 0.97 * c;
-          const sw = 1 + 0.35 * c;
-          const sway = falling ? Math.sin(t * 1.3 + e.phase) * 0.06 : 0.25 * c;
-          Matrix.RotationYawPitchRollToRef(0, Math.sin(t * 0.9) * 0.04, sway, this.mB);
-          Matrix.ScalingToRef(sw, sy, sw, this.mS);
-          this.mS.multiplyToRef(this.mB, this.mC);
-          this.mC.setTranslationFromFloats(c * 1.5, 0, 0);
+        // it hangs from the lines and swings; the ground stops it
+        m.sweep += ((falling ? Math.min(1, age * 2) : 0) - m.sweep) * (1 - Math.exp(-dt * (falling ? 4 : 16)));
+        const hit = since >= 0 && since < 0.5 ? Math.exp(-since * 9) * Math.sin(since * 26) * 0.05 : 0;
+        const M = this.yprM(this.mA, e.baseYaw + Math.sin(t * 0.6 + e.phase) * 0.12 * m.sweep, Math.sin(t * 1.7 + e.phase) * 0.055 * m.sweep + hit, Math.sin(t * 1.3 + e.phase) * 0.07 * m.sweep, e.x, e.y + Math.abs(hit) * 0.7, e.z);
+        this.tpl('drop_crate').draw(M, key, falling ? this.blink(2, 0.5, 0) : true);
+        if (falling || (since >= 0 && since < 3.6)) {
+          // it fills with air, breathes on the way down and, once the load is on the floor, spills it and falls aside
+          const fill = ease(age, 0.75);
+          const c = falling ? 0 : ease(since, 1.7);
+          const puff = Math.sin(t * 5.2 + e.phase) * 0.02 + (falling ? 0.12 * Math.sin(Math.min(1, age / 0.9) * PI) * fill : 0);
+          const sw = (0.16 + 0.84 * fill + puff) * (1 - 0.36 * c);
+          const sy = (1.12 - 0.12 * fill - puff) * (1 - 0.93 * c) + 0.02 * c * Math.sin(t * 9);
+          const away = e.phase;
+          Matrix.RotationYawPitchRollToRef(0, Math.sin(t * 1.7 + e.phase - 0.7) * 0.05 * m.sweep + 0.1 * Math.sin(c * PI), Math.sin(t * 1.3 + e.phase - 0.7) * 0.08 * m.sweep, this.mB);
+          Matrix.FromValuesToRef(sw, 0, 0, 0, 0, sy, 0, 0, 0, 0, sw, 0, 0, -2 * sy, 0, 1, this.mC);
+          this.mC.multiplyToRef(this.mB, this.mD);
+          Matrix.TranslationToRef(Math.sin(away) * 2.1 * c, 2 - 1.85 * c - 0.7 * ease(since - 2.7, 0.9), Math.cos(away) * 2.1 * c, this.mB);
+          this.mD.multiplyToRef(this.mB, this.mC);
           this.tpl('chute').draw(this.child(this.mC, M, this.mD), key, false);
+          if (c < 0.9) {
+            Matrix.FromValuesToRef(1, 0, 0, 0, 0, 1 - c, 0, 0, 0, 0, 1, 0, 0, 1.24 * c, 0, 1, this.mB);
+            this.tpl('chute_risers').draw(this.child(this.mB, M, this.mC), key, false);
+          }
+        }
+        // dust under the load
+        if (since >= 0 && since < 0.22) {
+          for (let n = Math.ceil(dt * 90 * particleScale(this.gfx)); n > 0; n--) {
+            const s = this.trail.reset();
+            const a = Math.random() * TAU;
+            s.x = e.x + Math.sin(a) * 0.8;
+            s.y = e.y + 0.1;
+            s.z = e.z + Math.cos(a) * 0.8;
+            s.vx = Math.sin(a) * 3.2;
+            s.vy = 0.5 + Math.random() * 0.5;
+            s.vz = Math.cos(a) * 3.2;
+            s.drag = 3;
+            s.life = 0.9 + Math.random() * 0.5;
+            s.s0 = 0.35;
+            s.s1 = 1.5;
+            s.curve = 1;
+            s.rot = Math.random() * TAU;
+            s.r = 0.9;
+            s.g = 0.81;
+            s.b = 0.67;
+            s.a = 0.34;
+            s.fadeIn = 0.02;
+            s.fadeOut = 0.6;
+            this.trail.emit();
+          }
         }
         // signal smoke while falling and a few seconds after landing
         if (falling || (since >= 0 && since < 8)) {

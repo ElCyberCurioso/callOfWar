@@ -298,7 +298,7 @@ def render(path):
 
 def arg(name, default=None):
     a = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-    for x in a:
+    for x in reversed(a):     # si se repite, manda el último
         if x.startswith(name + '='):
             return x.split('=', 1)[1]
     return default

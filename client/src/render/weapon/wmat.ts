@@ -231,11 +231,11 @@ export function beamMaterial(assets: AssetManager): Material {
 /** Reticle sprite material (alpha blended: an additive red dot vanishes on snow and sky). */
 export function reticleMaterial(assets: AssetManager, kind: ReticleKind): Material {
   const sprite = kind === 'dot' ? 'reticleDot' : kind === 'holo' ? 'reticleHolo' : kind === 'chevron' ? 'reticleChevron' : 'reticleScope';
-  const color = kind === 'scope' ? new Color3(0.05, 0.05, 0.05) : kind === 'chevron' ? new Color3(1, 0.55, 0.15) : new Color3(1, 0.2, 0.12);
+  const color = kind === 'scope' ? Color3.Black() : kind === 'chevron' ? new Color3(1, 0.55, 0.15) : new Color3(1, 0.2, 0.12);
   const key = `wpn:ret:${kind}`;
   const hit = assets.getMaterial(key);
   if (hit) return hit;
-  const m = assets.effectMaterial(key, assets.sprite(sprite, 128), color, { additive: false, alpha: kind === 'scope' ? 0.9 : 1 });
+  const m = assets.effectMaterial(key, assets.sprite(sprite, kind === 'scope' ? 512 : 128), color, { additive: false, alpha: 1 });
   m.disableDepthWrite = true;
   return m;
 }

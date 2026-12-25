@@ -124,4 +124,20 @@ describe('range targets', () => {
     expect(hits.find((h) => h.target === t2)!.damage).toBeLessThan(120);
     expect(hits.some((h) => h.target.name === 'T09')).toBe(false);
   });
+
+  it('reports every pellet and blast with its direction for the visuals', () => {
+    const f = new TargetField(RANGE_TARGETS);
+    const seen: { name: string; z: number; dz: number; bullet: boolean }[] = [];
+    f.onImpact = (x, point, dir, _damage, bullet) => seen.push({ name: x.name, z: point.z, dz: dir.z, bullet });
+    const t2 = f.byName('T02')!;
+    const dir = aimAt(eye, { x: t2.pose.pos.x, y: 1.3, z: t2.pose.pos.z });
+    f.shoot(world, eye, [dir, dir], ar, ar.stats);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!.name).toBe('T02');
+    expect(seen[0]!.z).toBeCloseTo(t2.pose.pos.z - 0.16, 2);
+    expect(seen[0]!.dz).toBeGreaterThan(0.9);
+    f.explode(world, { x: t2.pose.pos.x, y: 0.2, z: t2.pose.pos.z + 1 }, 5.5, 120);
+    const blast = seen.find((x) => !x.bullet && x.name === 'T02')!;
+    expect(blast.dz).toBeCloseTo(-1);
+  });
 });

@@ -66,6 +66,8 @@ const VOLUME_GROW_MS = 1500;
 /** Más allá (m), el impacto de una bala se pierde bajo el disparo. */
 const IMPACT_EARSHOT = 32;
 const CASING_EVERY_MS = 110;
+/** Rachas que disparan balas: sus eventos `shot` llevan el tipo de entidad como arma. */
+const STREAK_GUNS: ReadonlySet<string> = new Set(['auto_turret', 'combat_drone', 'gunship']);
 /** El cerrojo manual tarda en sacar la vaina (s). */
 const BOLT_EJECT_S = 0.45;
 
@@ -87,6 +89,8 @@ export class Feedback {
   inspectTotal = 1;
   meleeTotal = 1;
   throwAt = -Infinity;
+  /** Qué se lanza (id de equipo): la mano enseña ese objeto. */
+  throwKind = '';
   landedSpeed = 0;
   /** Se ha plantado un pie propio desde el último fotograma (vaivén del arma y de la cabeza). */
   stepped = false;
@@ -445,6 +449,10 @@ export class Feedback {
 
   private remoteShot(ev: Extract<GameEvent, { e: 'shot' }>, now: number): void {
     const g = this.g;
+    if (STREAK_GUNS.has(ev.weaponId)) {
+      this.streakShot(ev);
+      return;
+    }
     if (ev.id === g.you) return;
     g.remotes.onFire(ev.id, now);
     if (g.replaying) return;
@@ -468,6 +476,28 @@ export class Feedback {
       fd.x = (e0.x - from.x) / l; fd.y = (e0.y - from.y) / l; fd.z = (e0.z - from.z) / l;
       g.effects.muzzleFlash(from, fd, { suppressed: ev.suppressed, big, noLight: far });
     }
+    this.shotEnds(ev, from);
+    const a = g.audio();
+    if (a) a.playWeaponShot(def.id, def.sound, ev.origin, {
+      self: watched, suppressed: ev.suppressed, shooter: ev.id, bolt: def.fireMode === 'bolt', indoor: hasRoof(g.world, ev.origin) ? 1 : 0,
+    });
+  }
+
+  /**
+   * Disparo de una racha (torreta, dron, cañonero). El evento lleva el id del dueño, pero quien dispara es la máquina:
+   * ella retrocede y suena, no el soldado, y el dueño también tiene que verlo.
+   */
+  private streakShot(ev: Extract<GameEvent, { e: 'shot' }>): void {
+    const g = this.g;
+    if (g.replaying) return;
+    g.entities.fired(ev.weaponId, ev.origin, ev.ends[0]);
+    this.shotEnds(ev, ev.origin);
+    this.play3D('streak_auto_turret_shot', ev.origin, 'gunshot', ev.weaponId === 'gunship' ? 1 : 0.8);
+  }
+
+  /** Trazadora e impactos de un disparo del servidor. */
+  private shotEnds(ev: Extract<GameEvent, { e: 'shot' }>, from: Vec3): void {
+    const g = this.g;
     const n = Math.min(ev.ends.length, 4);
     for (let i = 0; i < n; i++) {
       const end = ev.ends[i] as Vec3;
@@ -490,10 +520,6 @@ export class Feedback {
         if (i === 0) this.impactSound(surf, end);
       }
     }
-    const a = g.audio();
-    if (a) a.playWeaponShot(def.id, def.sound, ev.origin, {
-      self: watched, suppressed: ev.suppressed, shooter: ev.id, bolt: def.fireMode === 'bolt', indoor: hasRoof(g.world, ev.origin) ? 1 : 0,
-    });
   }
 
   /** Bala que da en algo: rebote, astillas, polvo... o chaleco y carne. Solo si queda cerca del que escucha. */

@@ -565,11 +565,16 @@ export interface OpticResult {
   reticle: ReticleKind;
   /** Z where the reticle quad sits (for reference). */
   reticleZ: number;
+  /** Rear lens of the magnified ones: plane that hides the inside of the tube, and its radius. */
+  eyepiece?: { z: number; r: number };
   /** Half size of the clear window at reticleZ: the collimated reticle never leaves it. */
   lens: { x: number; y: number };
   /** Viewmodel FOV factor at full ADS (default 0.88). Magnified optics fill more of the view. */
   adsVmZoom?: number;
 }
+
+/** Scope the sniper rifles carry when no optic is mounted (not an attachment: it has no id of its own in the content). */
+export const FACTORY_SCOPE = 'scope_factory';
 
 /** Mount base on a rail with throw-lever: a low clamp and a NARROW riser (less mass under the window). */
 function mountBase(wg: WeaponGeo, z: number, railTop: number, len: number, h: number): void {
@@ -652,9 +657,28 @@ export function buildOptic(wg: WeaponGeo, id: string, centerZ: number, railTop: 
         wg.pin('metal', 0.0265, axis, centerZ - 0.004, 0.006);
         wg.pins2('metal', 0.01, railTop + 0.0165, centerZ + 0.018, 0.006);
       }
-      wg.disc('glass', 0, axis, z1 - 0.002, 0.0232, Math.PI);
-      if (wg.detail) wg.quad('ret', 0, axis, z0 + 0.014, 0.022, 0.022);
-      return { axisY: axis, rearZ: z0, eyeRelief: 0.155, reticle: 'chevron', reticleZ: z0 + 0.014, lens: { x: 0.0172, y: 0.0172 }, adsVmZoom: 0.55 };
+      wg.disc('glass', 0, axis, z1 - 0.0085, 0.0222, Math.PI);
+      wg.disc('glass', 0, axis, z0 + 0.004, 0.017, Math.PI);
+      if (wg.detail) wg.quad('ret', 0, axis, z0 + 0.0034, 0.022, 0.022);
+      return { axisY: axis, rearZ: z0, eyeRelief: 0.155, reticle: 'chevron', reticleZ: z0 + 0.0034, eyepiece: { z: z0 + 0.0048, r: 0.0171 }, lens: { x: 0.0168, y: 0.0168 }, adsVmZoom: 0.55 };
+    }
+    case FACTORY_SCOPE: {
+      // fixed-power scope of the rifle: slimmer tube, capped turrets
+      const axis = railTop + 0.034;
+      const zr = centerZ - 0.12;
+      const zf = centerZ + 0.135;
+      for (const dz of [-0.046, 0.04]) {
+        wg.box('dark', 0, railTop + 0.009, centerZ + dz, 0.026, 0.018, 0.022);
+        wg.latheZ('dark', 0, axis, [centerZ + dz - 0.0105, 0.013, centerZ + dz - 0.0105, 0.0165, centerZ + dz + 0.0105, 0.0165, centerZ + dz + 0.0105, 0.013], 20, { bevel: [1, 2] });
+      }
+      wg.latheZ('dark', 0, axis, [zr + 0.006, 0.0165, zr, 0.0165, zr, 0.0195, zr + 0.03, 0.0195, zr + 0.052, 0.0127, zf - 0.066, 0.0127, zf - 0.034, 0.0205, zf, 0.0205, zf, 0.0185, zf - 0.022, 0.0175], wg.detail ? 26 : 14, { bevel: [1, 2, 7, 8] });
+      wg.box('dark', 0, axis, centerZ - 0.004, 0.028, 0.028, 0.034);
+      wg.cylY('dark', 0, axis + 0.02, centerZ - 0.004, 0.0216, 0.0216, 0.014, 16);
+      wg.cylX('dark', 0.02, axis, centerZ - 0.004, 0.0205, 0.013, 16);
+      wg.disc('glass', 0, axis, zf - 0.0205, 0.0174, Math.PI);
+      wg.disc('glass', 0, axis, zr + 0.0045, 0.0152, Math.PI);
+      if (wg.detail) wg.quad('ret', 0, axis, zr + 0.0036, 0.031, 0.031);
+      return { axisY: axis, rearZ: zr, eyeRelief: 0.07, reticle: 'scope', reticleZ: zr + 0.0036, eyepiece: { z: zr + 0.0058, r: 0.0154 }, lens: { x: 0.0152, y: 0.0152 }, adsVmZoom: 0.72 };
     }
     case 'optic_precision':
     default: {
@@ -691,10 +715,10 @@ export function buildOptic(wg: WeaponGeo, id: string, centerZ: number, railTop: 
         wg.slot('metal', 0, axis + 0.0397, centerZ - 0.01, 0.012, 0.0024, 0);
         wg.cylZ('metal', 0.0225, axis, centerZ - 0.107, 0.005, 0.005, 0.006, 8);
       }
-      wg.disc('glass', 0, axis, zf - 0.006, 0.0222, Math.PI);
-      wg.disc('glass', 0, axis, centerZ - 0.138, 0.018, Math.PI);
-      if (wg.detail) wg.quad('ret', 0, axis, centerZ - 0.137, 0.034, 0.034);
-      return { axisY: axis, rearZ: centerZ - 0.14, eyeRelief: 0.07, reticle: 'scope', reticleZ: centerZ - 0.137, lens: { x: 0.017, y: 0.017 } };
+      wg.disc('glass', 0, axis, zf - 0.0205, 0.0231, Math.PI);
+      wg.disc('glass', 0, axis, zr + 0.0045, 0.0172, Math.PI);
+      if (wg.detail) wg.quad('ret', 0, axis, zr + 0.0036, 0.035, 0.035);
+      return { axisY: axis, rearZ: zr, eyeRelief: 0.07, reticle: 'scope', reticleZ: zr + 0.0036, eyepiece: { z: zr + 0.0058, r: 0.0174 }, lens: { x: 0.0172, y: 0.0172 }, adsVmZoom: 0.74 };
     }
   }
 }

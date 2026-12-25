@@ -1,6 +1,7 @@
 /**
  * Dev page: /dev/models.html — weapons gallery, avatars, first-person viewmodel and menu scene.
  */
+import { ScopeView } from '../../ui/hud/scopeView';
 import { ArcRotateCamera } from '@babylonjs/core/Cameras/arcRotateCamera';
 import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
@@ -234,7 +235,7 @@ function weaponsMode(ge: GameEngine): DemoMode {
       rebuildSel();
     }
     if (!params.has('proc'))
-      void assets.loadModels(['rifle', ...weaponModelIds(q)], undefined, sel.lod === 1 ? 'lo' : 'hi').then(() => {
+      void assets.loadModels(['rifle', ...weaponModelIds(q, fixedAtts)], undefined, sel.lod === 1 ? 'lo' : 'hi').then(() => {
         rebuildSel();
         document.title = 'modelos listos';
       });
@@ -571,7 +572,7 @@ function viewmodelMode(ge: GameEngine): DemoMode {
   const applyWeapons = (): void => vm.setWeapons(specOf(pick.p, withAtts), specOf(pick.s, withAtts));
   applyWeapons();
   if (!params.has('proc'))
-    void assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', ...weaponModelIds(WEAPONS[pick.p]!.id), ...weaponModelIds(WEAPONS[pick.s]!.id)]).then(() => {
+    void assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', ...[pick.p, pick.s].flatMap((i) => weaponModelIds(WEAPONS[i]!.id, fixedAtts))]).then(() => {
       vm.setSleeves(OPERATORS[0]!.uniform, OPERATORS[0]!.accent);
       vm.setWeapons(null, null); // same weapons: rebuild them with the model
       applyWeapons();
@@ -695,14 +696,7 @@ function viewmodelMode(ge: GameEngine): DemoMode {
   window.addEventListener('keyup', onKeyUp);
   const cross = document.getElementById('cross') as HTMLDivElement;
   cross.style.display = 'block';
-  const scope = document.createElement('div');
-  scope.style.cssText = 'position:fixed;inset:0;pointer-events:none;display:none;background:radial-gradient(circle at 50% 50%, transparent 0 28vh, #000 28.3vh);';
-  const scopeLine = document.createElement('div');
-  scopeLine.style.cssText = 'position:absolute;left:50%;top:22vh;bottom:22vh;width:1px;background:#111';
-  const scopeLine2 = document.createElement('div');
-  scopeLine2.style.cssText = 'position:absolute;top:50%;left:calc(50% - 28vh);right:calc(50% - 28vh);height:1px;background:#111';
-  scope.append(scopeLine, scopeLine2);
-  document.body.appendChild(scope);
+  const scope = new ScopeView(document.body);
 
   // ---- panel
   el('h2', { textContent: 'Primaria / secundaria' });
@@ -913,7 +907,8 @@ function viewmodelMode(ge: GameEngine): DemoMode {
         reduceMotion: fx.reduceMotion,
         hidden: false,
       });
-      scope.style.display = ads.scopeOverlay ? 'block' : 'none';
+      const seen = vm.getAdsInfo();
+      scope.update(dt * 1000, { t: seen.scopeT, radius: seen.scopeRadius, yaw: lookYaw, pitch: lookPitch, kick: 0, reduceMotion: fx.reduceMotion });
       cross.style.display = S.ads > 0.3 ? 'none' : 'block';
       if (flashT > 0) {
         flashT -= dt;
@@ -947,7 +942,7 @@ function viewmodelMode(ge: GameEngine): DemoMode {
       window.removeEventListener('keyup', onKeyUp);
       if (document.pointerLockElement) document.exitPointerLock();
       cross.style.display = 'none';
-      scope.remove();
+      scope.dispose();
       vm.dispose();
       for (const d of dummies) d.dispose();
       setSceneShadowGenerator(scene, null);

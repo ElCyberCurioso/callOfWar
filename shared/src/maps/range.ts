@@ -119,17 +119,7 @@ function buildRange(): MapDef {
   B.crate(16.5, -6, 1.2);
   B.barrels(16, -3, 2, '#3f6a3a');
 
-  // ---------------- soportes de dianas (decorativos, sin colisión)
-  for (const t of RANGE_TARGETS) {
-    if (t.kind === 'static') B.deco(t.pos.x - 0.05, t.pos.z - 0.05, t.pos.x + 0.05, t.pos.z + 0.05, 0, 0.8, 'baffle', 'target_post');
-    else if (t.moveAxis === 'x') {
-      const h = (t.moveSpan ?? 0) / 2;
-      B.deco(t.pos.x - h - 0.5, t.pos.z - 0.1, t.pos.x + h + 0.5, t.pos.z + 0.1, 0, 0.12, 'baffle', 'target_rail');
-    } else {
-      const h = (t.moveSpan ?? 0) / 2;
-      B.deco(t.pos.x - 0.1, t.pos.z - h - 0.5, t.pos.x + 0.1, t.pos.z + h + 0.5, 0, 0.12, 'baffle', 'target_rail');
-    }
-  }
+  // Los soportes y raíles de las dianas los dibuja el cliente (client/src/range/targetVisuals.ts): se mueven con ellas.
 
   // ---------------- luces
   B.light(-8, 3.6, -5, '#f4f8ff', 0.9, 14);

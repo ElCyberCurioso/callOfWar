@@ -23,9 +23,42 @@ const MODELS: Readonly<Record<string, ModelId>> = {
   ax14: 'rifle',
   ...Object.fromEntries((['halcyon_g3', 'corvus_c5', 'kestrel_v', 'vx9', 'nox_s7', 'wraith_5', 'atlas_r', 'longinus_sa50', 'vectoris', 'sentinel_sd8', 'striker_m3', 'phantom_12', 'bastion_lm5', 'anvil_hg', 'sparrow_p9', 'raven_k2', 'hades_44'] as const).map((id) => [id, id])),
 };
-/** Accessories modelled once, in the rifle's file, and mounted on any long gun. */
-export const SHARED_PARTS: readonly string[] = ['punto_rojo', 'asidero'];
-const SHARED_BY: Readonly<Record<string, string>> = { optic_red_dot: 'punto_rojo', grip_vertical: 'asidero' };
+/**
+ * Files the parts of a weapon come from: its own (`gun`), the rifle's (red dot and vertical grip, mounted on any long gun),
+ * the accessories (tools/blender/accesorios.py) and the extended magazines (cargadores.py).
+ */
+export type PartSource = 'gun' | 'rifle' | 'acc' | 'mag';
+/** Attachments in the rifle's file, and those each weapon solves with its own parts. */
+const IN_RIFLE: readonly string[] = ['optic_red_dot', 'grip_vertical'];
+const OWN: readonly string[] = ['mag_standard_plus', 'mag_extended'];
+/** The big feeds do not take a longer floor plate: they have a second size of box or drum. */
+const BIG_FEED: readonly string[] = ['bastion_lm5', 'anvil_hg'];
+/** Snipers come with a scope and the revolver with a speed loader, both in the accessories' file. */
+const WITH_ACCESSORIES: readonly string[] = ['atlas_r', 'longinus_sa50', 'hades_44'];
+const HANDGUNS: readonly string[] = ['sparrow_p9', 'raven_k2', 'hades_44'];
+
+/** Where a group goes: scaled, stretched along the barrel, turned about X and Z, and moved, in that order. */
+export interface PartPlace {
+  x?: number;
+  y?: number;
+  z?: number;
+  /** Scale of the section (X and Y) and of the length. Default 1. */
+  s?: number;
+  sz?: number;
+  rx?: number;
+  rz?: number;
+  /** [z0, z1, dz]: what is ahead of z1 moves dz and the plain stretch between both takes up the difference. */
+  stretch?: readonly [number, number, number];
+  node?: 'root' | 'action' | 'mag';
+}
+
+export interface PlacedPart {
+  group: string;
+  src: PartSource;
+  at: PartPlace;
+}
+export type PartRef = string | Pick<PlacedPart, 'group' | 'at'>;
+
 /** Average roughness of the bare anodising in the atlas: camos scale their own from it. */
 const BODY_ROUGHNESS = 0.46;
 /** Metres per camo repeat. */
@@ -44,9 +77,9 @@ export function bakedModelOf(assets: AssetManager, weaponId: string, lod: 0 | 1 
   return modelOf(assets, MODELS[weaponId], lod);
 }
 
-/** The rifle's file, where the shared accessories are. */
-export function sharedModel(assets: AssetManager, lod: 0 | 1): BakedModel | null {
-  return modelOf(assets, 'rifle', lod);
+/** The other files a weapon takes parts from, those that are loaded. */
+export function partModels(assets: AssetManager, own: BakedModel, lod: 0 | 1): Readonly<Record<PartSource, BakedModel | null>> {
+  return { gun: own, rifle: modelOf(assets, 'rifle', lod), acc: modelOf(assets, 'accesorios', lod), mag: modelOf(assets, 'cargadores', lod) };
 }
 
 function modelOf(assets: AssetManager, id: ModelId | undefined, lod: 0 | 1): BakedModel | null {
@@ -59,11 +92,11 @@ function modelOf(assets: AssetManager, id: ModelId | undefined, lod: 0 | 1): Bak
 }
 
 /** What the builder may leave out of a weapon that has a model. */
-export function bakedParts(model: BakedModel, shared: BakedModel | null): BakedParts {
+export function bakedParts(models: Readonly<Record<PartSource, BakedModel | null>>): BakedParts {
   return {
-    has: (g) => model.doc.meshes.has(g) || (!!shared && SHARED_PARTS.includes(g)),
+    has: (g, src = 'gun') => !!models[src]?.doc.meshes.has(g),
     used: new Set(),
-    at: new Map(),
+    placed: [],
   };
 }
 
@@ -71,7 +104,15 @@ export function bakedParts(model: BakedModel, shared: BakedModel | null): BakedP
 export function weaponModelIds(weaponId: string, attachments: readonly Pick<AttachmentDef, 'id'>[] = []): ModelId[] {
   const id = MODELS[weaponId];
   if (!id) return [];
-  return attachments.some((a) => SHARED_BY[a.id]) ? [...new Set<ModelId>([id, 'rifle'])] : [id];
+  const ids = new Set<ModelId>([id]);
+  const handgun = HANDGUNS.includes(weaponId);
+  if (WITH_ACCESSORIES.includes(weaponId)) ids.add('accesorios');
+  for (const a of attachments) {
+    if (!handgun && IN_RIFLE.includes(a.id)) ids.add('rifle');
+    else if (!OWN.includes(a.id)) ids.add('accesorios');
+    else if (!handgun && weaponId !== 'striker_m3' && (a.id === 'mag_extended' || BIG_FEED.includes(weaponId))) ids.add('cargadores');
+  }
+  return [...ids];
 }
 
 /**
@@ -86,21 +127,23 @@ export function awaitWeaponModel(assets: AssetManager, weaponId: string, attachm
 }
 
 /** Merges `groups` into one mesh per material, relative to `pivot`. LOD 1 uses the simplified version of each group. */
-export function bakedGeometry(doc: GlbDoc, groups: Iterable<string>, lod: 0 | 1, pivot: { x: number; y: number; z: number }): Map<BakedMat, VertexData> {
-  const by = new Map<BakedMat, GlbPrimitive[]>();
+export function bakedGeometry(doc: GlbDoc, groups: Iterable<PartRef>, lod: 0 | 1, pivot: { x: number; y: number; z: number }): Map<BakedMat, VertexData> {
+  const by = new Map<BakedMat, { p: GlbPrimitive; at: PartPlace | null }[]>();
   for (const g of groups) {
-    const mesh = lod === 1 ? doc.meshes.get(`${g}@1`) : doc.meshes.get(g);
+    const name = typeof g === 'string' ? g : g.group;
+    const mesh = lod === 1 ? doc.meshes.get(`${name}@1`) : doc.meshes.get(name);
     for (const p of mesh?.prims ?? []) {
       const k: BakedMat = p.material === 'body' ? 'body' : 'gun';
+      const it = { p, at: typeof g === 'string' ? null : g.at };
       const list = by.get(k);
-      if (list) list.push(p);
-      else by.set(k, [p]);
+      if (list) list.push(it);
+      else by.set(k, [it]);
     }
   }
   const out = new Map<BakedMat, VertexData>();
   for (const [k, prims] of by) {
-    const nv = prims.reduce((n, p) => n + p.positions.length / 3, 0);
-    const ni = prims.reduce((n, p) => n + p.indices.length, 0);
+    const nv = prims.reduce((n, { p }) => n + p.positions.length / 3, 0);
+    const ni = prims.reduce((n, { p }) => n + p.indices.length, 0);
     const pos = new Float32Array(nv * 3);
     const nor = new Float32Array(nv * 3);
     const uv = new Float32Array(nv * 2);
@@ -108,21 +151,21 @@ export function bakedGeometry(doc: GlbDoc, groups: Iterable<string>, lod: 0 | 1,
     const idx = new Uint32Array(ni);
     let v = 0;
     let i = 0;
-    for (const p of prims) {
-      nor.set(p.normals, v * 3);
+    for (const { p, at } of prims) {
       uv2.set(p.uvs, v * 2);
       for (let j = 0; j < p.indices.length; j++) idx[i + j] = (p.indices[j] as number) + v;
       i += p.indices.length;
-      for (let j = 0; j < p.positions.length / 3; j++, v++) {
-        const x = p.positions[j * 3] as number;
-        const y = p.positions[j * 3 + 1] as number;
-        const z = p.positions[j * 3 + 2] as number;
-        const flat = Math.abs(p.normals[j * 3 + 1] as number) > 0.8;
-        uv[v * 2] = z / CAMO_TILE;
-        uv[v * 2 + 1] = (flat ? x : y + x * 0.35) / CAMO_TILE;
-        pos[v * 3] = x - pivot.x;
-        pos[v * 3 + 1] = y - pivot.y;
-        pos[v * 3 + 2] = z - pivot.z;
+      const n = p.positions.length / 3;
+      pos.set(p.positions, v * 3);
+      nor.set(p.normals, v * 3);
+      if (at) placePart(pos, nor, v, n, at);
+      for (let j = 0; j < n; j++, v++) {
+        const flat = Math.abs(nor[v * 3 + 1] as number) > 0.8;
+        uv[v * 2] = (pos[v * 3 + 2] as number) / CAMO_TILE;
+        uv[v * 2 + 1] = (flat ? (pos[v * 3] as number) : (pos[v * 3 + 1] as number) + (pos[v * 3] as number) * 0.35) / CAMO_TILE;
+        pos[v * 3]! -= pivot.x;
+        pos[v * 3 + 1]! -= pivot.y;
+        pos[v * 3 + 2]! -= pivot.z;
       }
     }
     const d = new VertexData();
@@ -134,6 +177,45 @@ export function bakedGeometry(doc: GlbDoc, groups: Iterable<string>, lod: 0 | 1,
     out.set(k, d);
   }
   return out;
+}
+
+/** Applies a {@link PartPlace} to `n` vertices from `v`. */
+export function placePart(pos: Float32Array, nor: Float32Array, v: number, n: number, at: PartPlace): void {
+  const s = at.s ?? 1;
+  const sz = at.sz ?? 1;
+  const [z0, z1, want] = at.stretch ?? [0, 0, 0];
+  // it cannot shrink past nothing
+  const dz = Math.max(want, -0.92 * (z1 - z0));
+  const cx = Math.cos(at.rx ?? 0);
+  const sx = Math.sin(at.rx ?? 0);
+  const cz = Math.cos(at.rz ?? 0);
+  const sn = Math.sin(at.rz ?? 0);
+  for (let j = v * 3; j < (v + n) * 3; j += 3) {
+    for (const a of [pos, nor]) {
+      const isPos = a === pos;
+      let x = a[j] as number;
+      let y = a[j + 1] as number;
+      let z = a[j + 2] as number;
+      if (isPos) {
+        if (dz) z += z >= z1 ? dz : z > z0 ? (dz * (z - z0)) / (z1 - z0) : 0;
+        x *= s;
+        y *= s;
+        z *= sz;
+      } else if (s !== sz) {
+        x /= s;
+        y /= s;
+        z /= sz;
+        const l = Math.hypot(x, y, z) || 1;
+        x /= l;
+        y /= l;
+        z /= l;
+      }
+      const y1 = y * cx - z * sx;
+      a[j + 2] = y * sx + z * cx + (isPos ? (at.z ?? 0) : 0);
+      a[j] = x * cz - y1 * sn + (isPos ? (at.x ?? 0) : 0);
+      a[j + 1] = x * sn + y1 * cz + (isPos ? (at.y ?? 0) : 0);
+    }
+  }
 }
 
 function atlas(assets: AssetManager, { id, maps }: Pick<BakedModel, 'id' | 'maps'>, map: 'color' | 'normal' | 'orm'): Texture {

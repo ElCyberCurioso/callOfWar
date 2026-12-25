@@ -18,6 +18,54 @@ def smart_uv(o, angle=1.15):
     bpy.ops.object.mode_set(mode='OBJECT')
 
 
+def drop_slivers(o, area=1e-10):
+    """Quita los triángulos sin superficie que dejan los booleanos: al igualar densidades, uno solo encoge el mapa entero."""
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    bad = [f for f in bm.faces if f.calc_area() < area]
+    if bad:
+        bmesh.ops.delete(bm, geom=bad, context='FACES_ONLY'); bm.to_mesh(o.data)
+    bm.free()
+    return len(bad)
+
+
+def tame_islands(lows, limit=2.5):
+    """Encoge las islas mucho más largas en el mapa que en la pieza. Una astilla sin apenas superficie sale enorme al igualar
+    densidades por área, y al empaquetar deja sin sitio a todas las demás."""
+    found = []
+    for o in lows:
+        me = o.data
+        uv = np.empty(len(me.loops) * 2, np.float32); me.uv_layers['UVMap'].data.foreach_get('uv', uv); uv = uv.reshape(-1, 2)
+        co = np.empty(len(me.vertices) * 3, np.float32); me.vertices.foreach_get('co', co); co = co.reshape(-1, 3)
+        vi = np.empty(len(me.loops), np.int32); me.loops.foreach_get('vertex_index', vi)
+        up = list(range(len(me.polygons)))
+        def root(i):
+            while up[i] != i:
+                up[i] = up[up[i]]; i = up[i]
+            return i
+        seen = {}
+        keys = list(zip(vi.tolist(), np.round(uv[:, 0], 5).tolist(), np.round(uv[:, 1], 5).tolist()))
+        for p in me.polygons:
+            for l in p.loop_indices:
+                q = seen.setdefault(keys[l], p.index)
+                if q != p.index:
+                    up[root(p.index)] = root(q)
+        groups = {}
+        for p in me.polygons:
+            groups.setdefault(root(p.index), []).extend(p.loop_indices)
+        for ls in groups.values():
+            found.append((o, ls, float(np.ptp(uv[ls], axis=0).max()) / max(float(np.ptp(co[vi[ls]], axis=0).max()), 1e-6)))
+    top = limit * float(np.median([r for *_, r in found]))
+    n = 0
+    for o, ls, r in found:
+        if r > top:
+            n += 1
+            d = o.data.uv_layers['UVMap'].data
+            c = np.mean([d[l].uv[:] for l in ls], axis=0)
+            for l in ls:
+                d[l].uv = c + (np.array(d[l].uv[:]) - c) * (top / limit / r)
+    print(f'UV: {len(found)} islas, {n} encogidas', flush=True)
+
+
 def pack(lows, margin, density=None):
     """Empaqueta las UV de todas las piezas en un único cuadrado, con la misma densidad de téxel."""
     for o in lows:
@@ -29,16 +77,17 @@ def pack(lows, margin, density=None):
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.uv.select_all(action='SELECT')
     bpy.ops.uv.average_islands_scale()
+    bpy.ops.object.mode_set(mode='OBJECT')
+    tame_islands(lows)
     if density:   # más téxeles donde más se mira
-        bpy.ops.object.mode_set(mode='OBJECT')
         for o in lows:
             k = density(o)
             if k != 1:
                 lay = o.data.uv_layers['UVMap'].data
                 uv = np.empty(len(lay) * 2, np.float32); lay.foreach_get('uv', uv); lay.foreach_set('uv', uv * k)
-        bpy.ops.object.mode_set(mode='EDIT')
-        bpy.ops.mesh.select_all(action='SELECT')
-        bpy.ops.uv.select_all(action='SELECT')
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.uv.select_all(action='SELECT')
     bpy.ops.uv.pack_islands(rotate=True, rotate_method='CARDINAL', margin_method='SCALED', margin=margin, shape_method='AABB')
     bpy.ops.object.mode_set(mode='OBJECT')
     a = 0.0
@@ -49,6 +98,8 @@ def pack(lows, margin, density=None):
             x, y = q[:, 0], q[:, 1]
             a += abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1))) / 2
     print(f'UV: {a*100:.0f} % del mapa ocupado', flush=True)
+    if a < 0.25:
+        raise SystemExit('El mapa ha quedado casi vacío: hay alguna isla desproporcionada')
 
 
 def ao_vertices(his, distance, samples=48, around=()):

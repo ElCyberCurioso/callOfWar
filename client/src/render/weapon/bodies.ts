@@ -7,6 +7,7 @@ import { tr, under } from '../geo';
 import type { WeaponGeo } from './wgeo';
 import type { WeaponLayer, ReticleKind } from './wmat';
 import { FIN } from './wsurf';
+import type { PartPlace, PartSource, PlacedPart } from './baked';
 import {
   buildBipod,
   buildFlashlight,
@@ -20,6 +21,7 @@ import {
   buildRearIron,
   buildStock,
   buildTriggerGroup,
+  FACTORY_SCOPE,
   gripLoft,
   type MagDims,
   type MagMod,
@@ -54,6 +56,8 @@ export interface WeaponLayout {
   frontSightZ?: number;
   /** Half size of the optic window (the collimated reticle stays inside), null for irons. */
   lens: { x: number; y: number } | null;
+  /** Rear lens of a magnified optic: seen through it, the world covers the inside of the tube. */
+  eyepiece: { z: number; r: number } | null;
   /** Viewmodel FOV factor at full ADS (magnified optics < 0.88). */
   adsVmZoom: number;
   reticle: ReticleKind | 'iron';
@@ -289,17 +293,36 @@ function railCover(wg: WeaponGeo, x: number, y: number, z0: number, z1: number, 
 
 /** What a weapon made in Blender brings (see baked.ts). The builder writes down which groups it wants. */
 export interface BakedParts {
-  has(group: string): boolean;
+  has(group: string, src?: PartSource): boolean;
+  /** Groups of the weapon that stay where they were modelled. */
   readonly used: Set<string>;
-  /** Groups shared by every weapon (red dot, vertical grip): how far they go from their place on the AX-14. */
-  readonly at: Map<string, { y: number; z: number }>;
+  /** Accessories, and groups of the weapon that an accessory moves or lengthens. */
+  readonly placed: PlacedPart[];
 }
 
 /** Place of the shared groups on the rifle they were modelled on. */
 const RED_DOT_AT = { y: 0.0405, z: -0.015 };
 const FOREGRIP_AT = { y: -0.03092, z: 0.30015 };
+const OPTIC_PARTS: Readonly<Record<string, string>> = { optic_holo: 'holo', optic_mid: 'prisma', optic_precision: 'mira_p6', [FACTORY_SCOPE]: 'mira_serie' };
+const MINI_OPTICS: Readonly<Record<string, string>> = { optic_red_dot: 'punto_mini', optic_holo: 'holo_mini' };
+/** Accessory barrels: 18 mm across, 300 mm long, plain in their first 70 mm. */
+const BARREL_PARTS: Readonly<Record<string, string>> = { barrel_short: 'canon_corto', barrel_standard_plus: 'canon_reforzado', barrel_long: 'canon_largo', barrel_heavy: 'canon_pesado' };
+const MUZZLE_PARTS: Readonly<Record<string, string>> = { muzzle_suppressor: 'supresor', muzzle_compensator: 'compensador', muzzle_brake: 'freno' };
+const GRIP_PARTS: Readonly<Record<string, string>> = { grip_angled: 'asidero_angular', grip_ergo: 'asidero_ergo' };
+/** Accessory stocks, 260 mm from the butt to the receiver, and the stretch of plain tube of each one. */
+const STOCK_PARTS: Readonly<Record<string, readonly [string, number, number]>> = {
+  stock_light: ['culata_ligera', 0.152, 0.236],
+  stock_tactical: ['culata_tactica', 0.174, 0.236],
+  stock_stabilized: ['culata_estabilizada', 0.206, 0.258],
+};
 
-function partsOf(wg: WeaponGeo, baked: BakedParts | null): { part: <T>(group: string, when: boolean, fn: () => T) => T; use: (group: string, when?: boolean) => boolean } {
+interface Parts {
+  part: <T>(group: string, when: boolean, fn: () => T) => T;
+  use: (group: string, when?: boolean) => boolean;
+  put: (src: PartSource, group: string | undefined, at: PartPlace, when?: boolean) => boolean;
+}
+
+function partsOf(wg: WeaponGeo, baked: BakedParts | null): Parts {
   const use = (group: string, when = true): boolean => {
     if (!baked || !when || !baked.has(group)) return false;
     baked.used.add(group);
@@ -309,7 +332,45 @@ function partsOf(wg: WeaponGeo, baked: BakedParts | null): { part: <T>(group: st
     use,
     /** Geometry of `fn` comes from `group` of the baked model when `when` holds ('' = some other group already has it). */
     part: (group, when, fn) => wg.without(group ? use(group, when) : !!baked && when, fn),
+    /** Mounts a group of another file (or of the weapon itself, elsewhere). False when it is not there to be mounted. */
+    put: (src, group, at, when = true) => {
+      if (!baked || !when || !group || !baked.has(group, src)) return false;
+      baked.placed.push({ src, group, at });
+      return true;
+    },
   };
+}
+
+/** Second magazine clamped to the right of the first, or a pull loop under the boxes and drums. */
+function putFastMag(put: Parts['put'], P: LongParams, shape: WeaponModelSpec['magType'] | 'tube', py: number): void {
+  if (shape === 'belt' || shape === 'drum') {
+    put('acc', 'tirador', { x: shape === 'belt' ? -0.012 : 0, y: py - (shape === 'belt' ? 0.102 : 0.147), z: P.magZ + 0.01, s: 1.5, sz: 1.3, node: 'mag' });
+    return;
+  }
+  const s = P.mag.w / 0.0235;
+  // centre and tilt of the magazine half way down
+  let y = py;
+  let z = P.magZ;
+  let a = P.mag.tilt;
+  if (shape === 'curved') {
+    y += 0.02;
+    for (let i = 0; i < 11; i++) {
+      a += 0.0275;
+      y -= (Math.cos(a) * (P.mag.len + 0.02)) / 20;
+      z += (Math.sin(a) * (P.mag.len + 0.02)) / 20;
+    }
+  } else {
+    y -= P.mag.len * 0.55;
+    z += Math.tan(a) * P.mag.len * 0.55;
+  }
+  if (!put('acc', 'acople', { y, z, s, sz: (P.mag.d + 0.002) / 0.066, rx: -a, node: 'mag' })) return;
+  put('gun', 'cargador', { x: 0.03 * s, node: 'mag' });
+}
+
+/** Muzzle device from the accessories' file, scaled to the barrel it is screwed on. */
+function putMuzzle(put: Parts['put'], att: AttachmentDef | undefined, z: number, y: number, d: number): boolean {
+  const s = att?.id === 'muzzle_suppressor' ? Math.max(0.018, d * 1.1) / 0.0185 : Math.min(1.6, Math.max(0.9, d / 0.016));
+  return put('acc', att && MUZZLE_PARTS[att.id], { y, z: z - 0.002, s });
 }
 
 /**
@@ -319,7 +380,7 @@ function partsOf(wg: WeaponGeo, baked: BakedParts | null): { part: <T>(group: st
 export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, baked: BakedParts | null = null): WeaponLayout {
   const spec = def.model;
   const has = baked !== null;
-  const { part, use } = partsOf(wg, baked);
+  const { part, use, put } = partsOf(wg, baked);
   const P = longParams(spec, def);
   // the baked rifle has a full-length rail instead of the raised one
   const details = (spec.details ?? []).filter((d) => !has || d !== 'carry_handle_rail');
@@ -648,13 +709,17 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   let hgBottom = hgY - hs / 2;
   let hgTop = hgY + hs / 2;
   let sideX = hs / 2;
-  part(style === 'pdw' ? 'silenciador' : '', style !== 'pump' && (style !== 'pdw' || !att.barrel), () => {
+  // a longer or shorter barrel on the PDW: its own shroud, stretched
+  const shroud = style === 'pdw' && !!att.barrel && put('gun', 'silenciador', { stretch: [P.recvZ1 + 0.004, muzzleBase - 0.02, barrelZ1 - muzzleBase] });
+  part(style === 'pdw' && !shroud ? 'silenciador' : '', style !== 'pump' && (style !== 'pdw' || !att.barrel || shroud), () => {
   if (style === 'pump') {
     // magazine tube under the barrel + pump fore-end (action group)
     const tubeD = 0.024 * (att.magazine?.id === 'mag_extended' ? 1 : 1);
     const tubeY = -0.03;
     const tubeEnd = att.magazine?.id === 'mag_extended' ? barrelZ1 - 0.01 : att.magazine?.id === 'mag_standard_plus' ? barrelZ1 - 0.06 : barrelZ1 - 0.1;
-    part('tubo', tubeEnd === barrelZ1 - 0.1 && !att.barrel, () => {
+    const tubeOwn = muzzleBase - 0.1;
+    const tubeMoved = tubeEnd !== tubeOwn && put('gun', 'tubo', { stretch: [P.recvZ1 + 0.02, tubeOwn - 0.06, tubeEnd - tubeOwn] });
+    part(tubeMoved ? '' : 'tubo', tubeMoved || tubeEnd === tubeOwn, () => {
       wg.tubeZ('metal', 0, tubeY, P.recvZ1 - 0.01, tubeEnd, tubeD, tubeD, 16);
       wg.tubeZ('metal', 0, tubeY, tubeEnd, tubeEnd + 0.012, tubeD + 0.004, tubeD * 0.8, 16);
       // barrel clamp
@@ -676,7 +741,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     hgTop = 0.016;
     sideX = 0.022;
     actionHand = A(-0.045, tubeY - 0.025, pumpZ - 0.04, -0.2, -0.55, 1.3);
-    if (att.magazine?.id === 'mag_fast') {
+    if (att.magazine?.id === 'mag_fast' && !put('acc', 'cartuchera', { x: -hw, z: 0.02 })) {
       // side saddle shell carrier with shells
       wg.box('dark', -hw - 0.004, 0.0, 0.0, 0.006, 0.03, 0.09);
       for (let i = 0; i < 4; i++) {
@@ -834,7 +899,14 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   // ============================================================ barrel + gas block
   const barrelStart = Math.max(barrelZ0, style === 'bullpup' ? 0.0 : P.recvZ1 - 0.01);
   const step = Math.min(hgZ1 + 0.035, barrelZ1 - 0.02);
-  part(style === 'pdw' ? '' : 'canon', style === 'pdw' || !att.barrel, () => {
+  // its own barrel stretched under the sights (pump), or one of the accessory barrels with its gas block
+  const pumpMove: PartPlace = { stretch: [P.recvZ1 + 0.02, muzzleBase - 0.12, barrelZ1 - muzzleBase] };
+  const barrelDz = Math.max(-0.064, barrelZ1 - barrelStart - 0.3);
+  const barrelMade = !!att.barrel && (style === 'pump'
+    ? put('gun', 'canon', pumpMove)
+    : style !== 'pdw' && put('acc', BARREL_PARTS[att.barrel.id], { z: barrelZ1 - 0.3 - barrelDz, s: bd / 0.018, stretch: [0, 0.07, barrelDz] }));
+  if (barrelMade && (style === 'ar' || style === 'ak')) put('acc', 'bloque_gas', { z: hgZ1, s: bd / 0.018 });
+  part(style === 'pdw' || barrelMade ? '' : 'canon', style === 'pdw' || barrelMade || !att.barrel, () => {
   wg.latheZ('metal', 0, 0, wg.detail && step > barrelStart + 0.02
     ? [barrelStart, bd * 0.54, step, bd * 0.54, step + 0.003, bd * 0.49, barrelZ1 - 0.0015, bd * 0.49, barrelZ1, bd * 0.44]
     : [barrelStart, bd * 0.54, barrelZ1, bd * 0.5], 14, { cap0: true, cap1: true, bevel: wg.detail && step > barrelStart + 0.02 ? [1, 3] : [] });
@@ -854,13 +926,16 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   });
   if (style === 'pump') {
     // vent rib on the barrel + bead
-    part('', !att.barrel, () => wg.box('metal', 0, bd / 2 + 0.003, (P.recvZ1 + barrelZ1) / 2, 0.008, 0.004, barrelZ1 - P.recvZ1));
+    part('', !att.barrel || barrelMade, () => wg.box('metal', 0, bd / 2 + 0.003, (P.recvZ1 + barrelZ1) / 2, 0.008, 0.004, barrelZ1 - P.recvZ1));
   }
 
   // ============================================================ muzzle device
   const muzzleKind = style === 'pdw' && !att.muzzle ? 'none' : muzzleOf(att.muzzle, P.defaultMuzzle);
   const muzzleStart = style === 'pdw' ? hgZ1 : barrelZ1;
-  const muzzleZ = part('apagallamas', !att.muzzle && !att.barrel, () => buildMuzzle(wg, muzzleKind, muzzleStart, 0, style === 'pdw' ? 0.02 : bd, style === 'lmg' ? 1.2 : 1));
+  const muzzleMade = att.muzzle
+    ? putMuzzle(put, att.muzzle, muzzleStart, 0, style === 'pdw' ? 0.02 : bd)
+    : !!att.barrel && put('gun', 'apagallamas', { z: barrelZ1 - muzzleBase, s: Math.min(1.25, bm.d) });
+  const muzzleZ = part(muzzleMade ? '' : 'apagallamas', muzzleMade || (!att.muzzle && !att.barrel), () => buildMuzzle(wg, muzzleKind, muzzleStart, 0, style === 'pdw' ? 0.02 : bd, style === 'lmg' ? 1.2 : 1));
 
   // ============================================================ stock
   const stockStyle = style === 'pdw' || style === 'bullpup' ? 'none' : stockOf(att.stock, spec.stock);
@@ -870,15 +945,21 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     if (att.stock) {
       // bullpups: stock attachment = butt extension spacer / cheek riser
       const ext = att.stock.id === 'stock_stabilized' ? 0.03 : att.stock.id === 'stock_tactical' ? 0.02 : 0.012;
-      wg.as(att.stock.id === 'stock_light' ? FIN.base : FIN.rubber, () => wg.box(att.stock?.id === 'stock_light' ? 'sec' : 'dark', 0, (P.upTop + P.lowBot - 0.03) / 2, P.recvZ0 - 0.01 - ext / 2, hw * 2, P.upTop - P.lowBot + 0.028, ext));
-      if (att.stock.id === 'stock_stabilized') wg.box('sec', 0, P.upTop + 0.014, P.recvZ0 + 0.1, hw * 2 - 0.004, 0.012, 0.12);
+      const spacer = put('acc', 'suplemento', { y: (P.upTop + P.lowBot - 0.03) / 2, z: P.recvZ0 - 0.008 - ext + 0.02, stretch: [-0.017, 0, ext - 0.02] });
+      if (att.stock.id === 'stock_stabilized') put('acc', 'carrillera', { y: P.upTop + 0.002, z: P.recvZ0 + 0.1 });
+      wg.without(spacer, () => {
+      wg.as(att.stock?.id === 'stock_light' ? FIN.base : FIN.rubber, () => wg.box(att.stock?.id === 'stock_light' ? 'sec' : 'dark', 0, (P.upTop + P.lowBot - 0.03) / 2, P.recvZ0 - 0.01 - ext / 2, hw * 2, P.upTop - P.lowBot + 0.028, ext));
+      if (att.stock?.id === 'stock_stabilized') wg.box('sec', 0, P.upTop + 0.014, P.recvZ0 + 0.1, hw * 2 - 0.004, 0.012, 0.12);
+      });
     }
   } else if (style !== 'pdw') {
     if (stockStyle === 'none') {
       buildStock(wg, 'none', stockZ0, buttZ, stockTopY, hw);
       buttCenter = { x: 0, y: stockTopY - 0.02, z: stockZ0 - 0.01 };
     } else {
-      part('culata', !att.stock, () => {
+      const made = att.stock ? STOCK_PARTS[att.stock.id] : undefined;
+      const stockMade = !!made && put('acc', made[0], { y: stockTopY, z: buttZ, stretch: [made[1], made[2], stockZ0 + 0.004 - buttZ - 0.26] });
+      part(stockMade ? '' : 'culata', stockMade || !att.stock, () => {
       // buffer tube between receiver and stock for AR-pattern + tactical/light stocks
       if (style === 'ar' && stockStyle !== 'tactical' && stockStyle !== 'light') {
         wg.as(FIN.anod, () => wg.tubeZ('metal', 0, stockTopY - 0.012, stockZ0 - 0.04, stockZ0, 0.028, 0.028, 14));
@@ -894,7 +975,8 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
 
   // ============================================================ grip + trigger group
   const rearGrip = att.extra?.id === 'extra_rear_grip';
-  part('empunadura', !rearGrip, () => buildPistolGrip(wg, P.gripZ, style === 'pdw' ? -0.045 : gripY, rearGrip, 'sec'));
+  const rearMade = rearGrip && put('acc', 'empunadura_goma', { y: style === 'pdw' ? -0.045 : gripY, z: P.gripZ });
+  part(rearMade ? '' : 'empunadura', rearMade || !rearGrip, () => buildPistolGrip(wg, P.gripZ, style === 'pdw' ? -0.045 : gripY, rearGrip, 'sec'));
   const tgBottom = style === 'pdw' ? -0.045 : P.lowBot;
   part('', true, () => buildTriggerGroup(wg, P.gripZ + 0.016, tgBottom, hw, style === 'bullpup' ? 0.045 : Math.min(P.magZ - P.mag.d / 2 - 0.004, 0.045)));
   if (style === 'bullpup') {
@@ -909,7 +991,13 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   let magShape = spec.magType;
   if (style === 'pump') magShape = 'tube';
   let magHandY = 0;
-  const wholeMag = magMod === 'none' || (magMod === 'plus' && !!baked?.has('base_plus'));
+  const bigFeed = magShape === 'belt' || magShape === 'drum';
+  // the extended ones, and the larger boxes and drums, have their own model; two of a kind go clamped side by side
+  const magMade = magShape !== 'tube' && (magMod === 'extended' || (magMod === 'plus' && bigFeed))
+    && put('mag', `${magMod === 'plus' ? 'mediana' : 'ampliado'}_${def.id}`, { node: 'mag' });
+  if (magMod === 'fast' && magShape !== 'tube') putFastMag(put, P, magShape, magPivotY);
+  const wholeMag = magMade || magMod === 'none' || magMod === 'fast' || (magMod === 'plus' && !!baked?.has('base_plus'));
+  const ownMag = magMade ? '' : 'cargador';
   if (magShape === 'belt') {
     // static belt links from the box into the feed tray (left side)
     if (wg.detail) part('', wholeMag, () => {
@@ -923,10 +1011,10 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
         wg.box('metal', bx + 0.012 * t, by, P.magZ - 0.008, 0.0125, 0.0112, 0.012);
       }
     });
-    magHandY = part('cargador', wholeMag, () => buildMagazine(wg, 'belt', P.mag, magMod, magPivot.z, magPivot.y));
+    magHandY = part(ownMag, wholeMag, () => buildMagazine(wg, 'belt', P.mag, magMod, magPivot.z, magPivot.y));
   } else if (magShape !== 'tube') {
-    magHandY = part('cargador', wholeMag, () => buildMagazine(wg, magShape, P.mag, magMod, magPivot.z, magPivot.y));
-    use('base_plus', magMod === 'plus');
+    magHandY = part(ownMag, wholeMag, () => buildMagazine(wg, magShape, P.mag, magMod, magPivot.z, magPivot.y));
+    use('base_plus', magMod === 'plus' && !magMade);
   }
   const magHand =
     magShape === 'drum'
@@ -949,19 +1037,24 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   let frontSightZ: number | undefined;
   const ironRearZ = Math.max(mountZ0 + 0.015, Math.min(mountZ1 - 0.02, style === 'bullpup' ? -0.15 : P.recvZ0 + 0.03));
   const scopeMount = details.includes('scope_mount');
-  if (opticDef) {
-    const len = opticDef.id === 'optic_precision' ? 0.3 : opticDef.id === 'optic_mid' ? 0.13 : 0.06;
+  // sniper rifles leave the factory with a scope
+  const opticId = opticDef?.id ?? (spec.body === 'sniper' ? FACTORY_SCOPE : null);
+  let eyepiece: WeaponLayout['eyepiece'] = null;
+  if (opticId) {
     let cz = (mountZ0 + mountZ1) / 2;
-    if (opticDef.id === 'optic_red_dot' || opticDef.id === 'optic_holo') cz = Math.min(mountZ1 - 0.04, Math.max(mountZ0 + 0.03, style === 'bullpup' ? -0.02 : P.recvZ0 + 0.1));
-    if (opticDef.id === 'optic_precision') cz = Math.max(mountZ0 + 0.05, (mountZ0 + mountZ1) / 2 + 0.02);
-    if (style === 'bullpup' && opticDef.id !== 'optic_precision') cz = Math.max(cz, -0.05);
-    void len;
+    if (opticId === 'optic_red_dot' || opticId === 'optic_holo') cz = Math.min(mountZ1 - 0.04, Math.max(mountZ0 + 0.03, style === 'bullpup' ? -0.02 : P.recvZ0 + 0.1));
+    if (opticId === 'optic_precision' || opticId === FACTORY_SCOPE) cz = Math.max(mountZ0 + 0.05, (mountZ0 + mountZ1) / 2 + 0.02);
+    if (style === 'bullpup' && opticId !== 'optic_precision') cz = Math.max(cz, -0.05);
     // on the machine guns it is screwed to the feed cover
     const prev = wg.group;
     if (style === 'lmg') wg.group = 'action';
-    const r = part('punto_rojo', opticDef.id === 'optic_red_dot', () => buildOptic(wg, opticDef.id, cz, mountTop, false));
+    const node = style === 'lmg' ? 'action' : 'root';
+    const made = opticId === 'optic_red_dot'
+      ? put('rifle', 'punto_rojo', { y: mountTop - RED_DOT_AT.y, z: cz - RED_DOT_AT.z, node })
+      : put('acc', OPTIC_PARTS[opticId], { y: mountTop, z: cz, node });
+    const r = wg.without(made, () => buildOptic(wg, opticId, cz, mountTop, false));
     wg.group = prev;
-    baked?.at.set('punto_rojo', { y: mountTop - RED_DOT_AT.y, z: cz - RED_DOT_AT.z });
+    eyepiece = r.eyepiece ?? null;
     sightAxisY = r.axisY;
     sightRearZ = r.rearZ;
     eyeRelief = r.eyeRelief;
@@ -982,7 +1075,8 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     const axis = sightAxisY;
     const rearZ = sightRearZ;
     const postZ = barrelZ1 - 0.02;
-    part('miras', !att.barrel, () => {
+    const sightsMoved = !!att.barrel && put('gun', 'miras', pumpMove);
+    part(sightsMoved ? '' : 'miras', sightsMoved || !att.barrel, () => {
     wg.box('metal', 0, P.upTop + 0.004, rearZ, 0.016, 0.01, 0.02);
     wg.box('metal', 0, P.upTop + 0.013, rearZ, 0.0042, 0.011, 0.004);
     wg.ringZ('metal', 0, axis, rearZ - 0.0018, rearZ + 0.0018, 0.0088, 0.0072, 0.0088, 0.0072, 24);
@@ -1025,19 +1119,21 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     gripSlotZ = gz;
     const id = att.grip.id;
     const top = style === 'pdw' ? -0.06 : hgBottom;
-    const r = part('asidero', id === 'grip_vertical', () => buildForegrip(wg, id, gz, top));
-    baked?.at.set('asidero', { y: top - FOREGRIP_AT.y, z: gz - FOREGRIP_AT.z });
+    const made = id === 'grip_vertical' ? put('rifle', 'asidero', { y: top - FOREGRIP_AT.y, z: gz - FOREGRIP_AT.z }) : put('acc', GRIP_PARTS[id], { y: top, z: gz });
+    const r = wg.without(made, () => buildForegrip(wg, id, gz, top));
     gripL = r.hand;
   }
   const bipodStub = details.includes('bipod_stub');
   if (has) use('bipode', !att.grip);
-  if (details.includes('bipod') || bipodStub) part('', bipodStub || !att.grip, () => buildBipod(wg, hgZ1 - (bipodStub ? 0.03 : 0.12), hgBottom, bipodStub || !!att.grip));
+  // the model has one bipod, and it makes way for the grip
+  if ((details.includes('bipod') || bipodStub) && !(has && att.grip)) part('', bipodStub || !att.grip, () => buildBipod(wg, hgZ1 - (bipodStub ? 0.03 : 0.12), hgBottom, bipodStub || !!att.grip));
 
   let laser: WeaponLayout['laser'] = null;
   let flashlight: WeaponLayout['flashlight'] = null;
   const extraZ = Math.max(hgZ0 + 0.04, hgZ1 - 0.055);
-  if (att.extra?.id === 'extra_laser') laser = buildLaser(wg, sideX, style === 'pump' ? -0.002 : (hgY + hgTop) / 2 - 0.004, extraZ, 1);
-  if (att.extra?.id === 'extra_flashlight') flashlight = buildFlashlight(wg, sideX, style === 'pump' ? -0.002 : (hgY + hgTop) / 2 - 0.004, extraZ, 1);
+  const extraY = style === 'pump' ? -0.002 : (hgY + hgTop) / 2 - 0.004;
+  if (att.extra?.id === 'extra_laser') laser = mountLaser(wg, put, sideX, extraY, extraZ);
+  if (att.extra?.id === 'extra_flashlight') flashlight = mountFlashlight(wg, put, sideX, extraY, extraZ);
 
   // sling QD points
   if (wg.detail && style !== 'pdw' && !has) {
@@ -1059,6 +1155,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     aimPoint: { x: 0, y: sightAxisY, z: aimZ },
     frontSightZ,
     lens,
+    eyepiece,
     adsVmZoom,
     reticle,
     trigger: { x: 0, y: tgBottom + (style === 'pdw' ? 0 : 0.006), z: 0.004 + (style === 'bullpup' ? 0.006 : Math.min(0, P.magZ - P.mag.d / 2 - 0.026)) },
@@ -1073,7 +1170,7 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     laser,
     flashlight,
     slotAnchors: {
-      optic: { x: 0, y: sightAxisY, z: opticDef ? (mountZ0 + mountZ1) / 2 : ironRearZ },
+      optic: { x: 0, y: sightAxisY, z: opticId ? (mountZ0 + mountZ1) / 2 : ironRearZ },
       muzzle: { x: 0, y: 0, z: muzzleZ - 0.03 },
       barrel: { x: 0, y: 0, z: (hgZ1 + barrelZ1) / 2 },
       grip: { x: 0, y: hgBottom - 0.04, z: gripSlotZ },
@@ -1088,6 +1185,23 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   };
 }
 
+type Mounted = { x: number; y: number; z: number };
+
+/** Laser on a side rail, or under the dust cover of a pistol. */
+function mountLaser(wg: WeaponGeo, put: Parts['put'], x: number, y: number, z: number, under = false): Mounted {
+  const out = under ? { x: -0.004, y: y - 0.012, z: z + 0.03 } : { x: x + 0.012, y: y - 0.004, z: z + 0.03 };
+  if (!put('acc', 'laser', under ? { y, z, rz: -Math.PI / 2 } : { x, y, z })) return under ? buildLaser(wg, 0, y - 0.008, z, 1) : buildLaser(wg, x, y, z, 1);
+  wg.disc('emit', out.x, out.y, z + 0.0265, 0.004, Math.PI, 14);
+  return out;
+}
+
+function mountFlashlight(wg: WeaponGeo, put: Parts['put'], x: number, y: number, z: number, under = false): Mounted {
+  const out = under ? { x: 0, y: y - 0.019, z: z + 0.044 } : { x: x + 0.019, y, z: z + 0.044 };
+  if (!put('acc', 'linterna', under ? { y, z, rz: -Math.PI / 2 } : { x, y, z })) return under ? buildFlashlight(wg, -0.019, y - 0.008, z, 1) : buildFlashlight(wg, x, y, z, 1);
+  wg.disc('emit', out.x, out.y, z + 0.0395, 0.0122, Math.PI, 20);
+  return out;
+}
+
 /** Layer helper for handguns. */
 const HG_FRAME: WeaponLayer = 'sec';
 /** Sight line of slide pistols (11 mm above the slide). */
@@ -1096,7 +1210,7 @@ const HG_AXIS = 0.031;
 /** Builds pistol / machine pistol / revolver. */
 export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, baked: BakedParts | null = null): WeaponLayout {
   const spec = def.model;
-  const { part, use } = partsOf(wg, baked);
+  const { part, use, put } = partsOf(wg, baked);
   const bm = barrelMods(att.barrel);
   const revolver = spec.body === 'revolver';
   const mp = spec.body === 'machine_pistol';
@@ -1193,7 +1307,9 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     // barrel visible through the slide front + extension
     const zb = muzzleBarrelZ + 0.002;
     const br = bd / 2 + 0.002;
-    part('canon', !att.barrel, () => {
+    // a longer barrel comes out of the slide, threaded
+    const longer = !!att.barrel && (extraBarrel <= 0.002 || put('acc', 'canon_pistola', { y: 0.004, z: zb - 0.0212 }));
+    part('canon', !att.barrel || longer, () => {
     wg.as(extraBarrel > 0.005 ? FIN.steel : FIN.bare, () => {
       wg.latheZ('metal', 0, 0.004, wg.detail ? [sz1 - 0.01, br, zb - 0.001, br, zb, br - 0.001, zb, br * 0.6] : [sz1 - 0.01, br, zb, br], 16, { cap0: true, cap1: !wg.detail, bevel: wg.detail ? [1] : [] });
     }, { tone: extraBarrel > 0.005 ? 1 : 0.7 });
@@ -1207,10 +1323,13 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     // ---------------- revolver
     const fz1 = 0.06;
     const bz1 = muzzleBarrelZ;
-    const whole = !att.barrel;
+    const move: PartPlace = { stretch: [0.072, 0.152, extraBarrel] };
+    const moved = !!att.barrel && put('gun', 'fijo', move);
+    const whole = !att.barrel || moved;
     use('gatillo', whole);
-    use('miras', whole && !att.optic);
-    part('fijo', whole, () => {
+    if (moved) put('gun', 'miras', move, !att.optic);
+    else use('miras', whole && !att.optic);
+    part(moved ? '' : 'fijo', whole, () => {
     // frame split around the cylinder window: recoil shield, top strap, crane block
     wg.shell('body', 0, [-0.016, backZ + 0.012, 0.024, backZ + 0.014, 0.026, -0.021, -0.022, -0.021, -0.024, backZ + 0.032], 0.024, 0.004, 0.003);
     wg.box('body', 0, 0.0265, 0.018, 0.015, 0.006, 0.09);
@@ -1279,7 +1398,12 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   wg.setPivot('mag', magPivot.x, magPivot.y, magPivot.z);
   if (!revolver) {
     const mod = magModOf(att.magazine);
-    part('cargador', mod === 'none' || mod === 'plus', () => buildMagazine(
+    // the longer one is the same magazine further down: its top stays inside the grip
+    const heel = magPivot.y - 0.0025 - (mp ? 0.072 : 0);
+    const heelZ = gripZ - 0.0035 - 0.019 * ((gripTopY + 0.003 - heel) / 0.0975);
+    const longer = mod === 'extended' && put('gun', 'cargador', { y: -0.036, z: -0.007, node: 'mag' });
+    if (mod === 'fast') put('acc', 'tirador', { y: heel - 0.003, z: heelZ, node: 'mag' });
+    part(longer ? '' : 'cargador', longer || mod === 'none' || mod === 'plus' || (mod === 'fast' && !!baked?.has('tirador', 'acc')), () => buildMagazine(
       wg,
       'pistol',
       { len: mp ? 0.14 : 0.11, w: 0.022, d: 0.03, tilt: -0.2 },
@@ -1290,7 +1414,8 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     use('base_plus', mod === 'plus');
   } else {
     // speed loader: rests inside the grip until the reload takes it out
-    wg.inGroup('mag', () => {
+    const loader = put('acc', 'cargador_rapido', { y: magPivot.y + 0.03, z: magPivot.z - 0.005, node: 'mag' });
+    if (!loader) wg.inGroup('mag', () => {
       const y = magPivot.y + 0.03;
       const z = magPivot.z - 0.005;
       wg.tubeZ('dark', 0, y, z - 0.012, z - 0.002, 0.029, 0.029, 12);
@@ -1305,7 +1430,9 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   // ---------------- muzzle / optic / extras
   const muzzleKind = muzzleOf(att.muzzle, revolver ? 'crown' : 'none');
   const muzzleY = revolver ? 0.006 : 0.004;
-  const muzzleZ = buildMuzzle(wg, muzzleKind, revolver ? muzzleBarrelZ : Math.max(muzzleBase, muzzleBarrelZ), muzzleY, revolver ? 0.022 : 0.016);
+  const muzzleStart = revolver ? muzzleBarrelZ : Math.max(muzzleBase, muzzleBarrelZ);
+  const muzzleMade = putMuzzle(put, att.muzzle, muzzleStart, muzzleY, revolver ? 0.022 : 0.016);
+  const muzzleZ = wg.without(muzzleMade, () => buildMuzzle(wg, muzzleKind, muzzleStart, muzzleY, revolver ? 0.022 : 0.016));
   let reticle: ReticleKind | 'iron' = 'iron';
   let eyeRelief = 0.46;
   let lens: WeaponLayout['lens'] = null;
@@ -1313,13 +1440,13 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   if (att.optic) {
     // pistol optics sit on the slide (action group) except revolvers (frame mount)
     let r: OpticResult;
-    if (revolver) r = buildOptic(wg, att.optic.id, backZ + 0.07, 0.03, true);
-    else {
-      const prev = wg.group;
-      wg.group = 'action';
-      r = buildOptic(wg, att.optic.id, backZ + 0.035, slideTop, true);
-      wg.group = prev;
-    }
+    const id = att.optic.id;
+    const at = revolver ? { y: 0.03, z: backZ + 0.07 } : { y: slideTop, z: backZ + 0.035 };
+    const made = put('acc', MINI_OPTICS[id], { ...at, node: revolver ? 'root' : 'action' });
+    const prev = wg.group;
+    if (!revolver) wg.group = 'action';
+    r = wg.without(made, () => buildOptic(wg, id, at.z, at.y, true));
+    wg.group = prev;
     sightAxisY = r.axisY;
     sightRearZ = r.rearZ;
     eyeRelief = r.eyeRelief + 0.13;
@@ -1330,8 +1457,8 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   }
   let laser: WeaponLayout['laser'] = null;
   let flashlight: WeaponLayout['flashlight'] = null;
-  if (att.extra?.id === 'extra_laser') laser = buildLaser(wg, 0, railY - 0.014, 0.06, 1);
-  if (att.extra?.id === 'extra_flashlight') flashlight = buildFlashlight(wg, -0.019, railY - 0.014, 0.05, 1);
+  if (att.extra?.id === 'extra_laser') laser = mountLaser(wg, put, 0, railY - 0.006, 0.06, true);
+  if (att.extra?.id === 'extra_flashlight') flashlight = mountFlashlight(wg, put, 0, railY - 0.006, 0.05, true);
 
   const gripR = A(0.024, gripTopY - 0.008, gripZ - 0.072, RIGHT_GRIP_RX + 0.05, 0.04, 0.05);
   // support hand cups the grip from the left/below
@@ -1347,6 +1474,7 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
     aimPoint: { x: 0, y: sightAxisY, z: aimZ },
     frontSightZ,
     lens,
+    eyepiece: null,
     adsVmZoom: 0.94,
     reticle,
     trigger: { x: 0, y: revolver ? -0.023 : -0.021, z: 0.007 },

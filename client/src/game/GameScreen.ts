@@ -31,7 +31,7 @@ import { CollisionWorld, type RayHit } from '@zf/shared/sim/collision';
 import type { InputCmd } from '@zf/shared/sim/input';
 import { eyePos } from '@zf/shared/sim/movement';
 import type { EquipmentId } from '@zf/shared/types/content';
-import { PF, type EntityState, type GameEvent, type KillcamData, type SelfState, type SnapshotData } from '@zf/shared/types/game';
+import { PF, type EntityState, type GameEvent, type KillcamData, type ObjectiveState, type SelfState, type SnapshotData } from '@zf/shared/types/game';
 import type { MapDef, ObjectivePoint } from '@zf/shared/types/map';
 import type { Vec3 } from '@zf/shared/types/math';
 import type { AudioEngine } from '../audio/audioEngine';
@@ -40,6 +40,8 @@ import { getAudioEngine, getGameEngine, adoptGameEngine, restoreMenuScene, whenS
 import type { ConnectionState } from '../core/services';
 import { getProfile, getSettings, stateEvents, updatePrefs } from '../core/state';
 import { AssetManager, CLOTH_SCANS, type ModelId } from '../engine/assets';
+import { ScopeView } from '../ui/hud/scopeView';
+import { entityMaps } from '../render/entities/baked';
 import { weaponModelIds } from '../render/weapon/baked';
 import { sceneLook } from '../engine/sceneLook';
 import type { GameEngine } from '../engine/gameEngine';
@@ -54,7 +56,7 @@ import { EntityVisuals, ZoneVisuals, type Relation } from '../render/entities';
 import { nextTurn, runInSlices } from '../core/slices';
 import { warmScene } from '../engine/warmScene';
 import { mapScans, mapVisualSteps, type MapVisual } from '../render/mapRenderer';
-import { ViewModel, type ViewModelInput } from '../render/viewmodel';
+import { THROW_RELEASE_SEC, ViewModel, type ViewModelInput } from '../render/viewmodel';
 import type { Settings } from '../settings/model';
 import { modal, toast } from '../ui/components/kit';
 import { enterGameUi, type GameUi } from '../ui/gameLayer';
@@ -236,6 +238,7 @@ export class GameScreen {
   private readonly tmpEye: Vec3 = { x: 0, y: 0, z: 0 };
   /** Punto de vista de este frame: ojos propios o cámara prestada (repetición, espectador). */
   readonly viewFrom: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly throwHand: Vec3 = { x: 0, y: 0, z: 0 };
   viewFromYaw = 0;
   private exitReason: ExitReason = 'leave';
   private exiting = false;
@@ -343,6 +346,8 @@ export class GameScreen {
       this.assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props', ...this.ownWeaponModels()]),
       // las de los demás, con mapas pequeños; la que no llegue a tiempo se cambia cuando llegue
       this.assets.loadModels(this.rosterWeaponModels(), 6000, 'lo'),
+      // granadas, dispositivos y apoyos: sin ellos se dibujan los de siempre
+      this.assets.loadModels(this.mode === 'range' ? ['equipo', 'rachas', 'dianas'] : ['equipo', 'rachas'], 8000, entityMaps(gfx)),
     ]);
     if (this.isDisposed()) return;
     // Por trozos: de una vez son más de 1,5 s sin responder.
@@ -607,7 +612,7 @@ export class GameScreen {
     for (let i = 0; i < s.entities.length; i++) {
       const e = s.entities[i] as EntityState;
       const rel = this.entityRelation(e);
-      if (!this.replaying) this.entities.upsert(e, rel, dtSnap);
+      if (!this.replaying) this.entities.upsert(this.withBombClock(e, s.objective), rel, dtSnap);
       this.entitySeen.set(e.id, stamp);
       if (e.kind === 'barrier' && !this.barrierBoxes.has(e.id)) {
         const P = ABILITY_BY_ID.barrier.params;
@@ -638,6 +643,11 @@ export class GameScreen {
     }
   }
 
+  /** La bomba plantada enseña en su pantalla la cuenta real, que viaja con el objetivo y no con la entidad. */
+  private withBombClock(e: EntityState, o: ObjectiveState): EntityState {
+    return e.kind === 'bomb' && o.bomb?.planted ? { ...e, timeLeftMs: o.bomb.timerMs } : e;
+  }
+
   private entityRelation(e: EntityState): Relation {
     return e.owner === this.you ? 'self' : this.teams && e.team === this.myTeam ? 'ally' : 'enemy';
   }
@@ -654,7 +664,7 @@ export class GameScreen {
       return;
     }
     this.feedback.resumeWorld();
-    if (this.snap) for (const e of this.snap.entities) this.entities.upsert(e, this.entityRelation(e), 0);
+    if (this.snap) for (const e of this.snap.entities) this.entities.upsert(this.withBombClock(e, this.snap.objective), this.entityRelation(e), 0);
   }
 
   /** Devuelve el viewmodel a las armas propias tras mostrar las de otro jugador. */
@@ -984,8 +994,11 @@ export class GameScreen {
         else if (self.respawnInMs === 0) this.requestRespawn();
       }
     } else if (self && (pressed & (Btn.LETHAL | Btn.TACTICAL)) !== 0) {
-      const has = (pressed & Btn.LETHAL) !== 0 ? self.lethal.count > 0 : self.tactical.count > 0;
-      if (has && !this.stepInputs.frozen) this.feedback.throwAt = now;
+      const thrown = (pressed & Btn.LETHAL) !== 0 ? self.lethal : self.tactical;
+      if (thrown.count > 0 && !this.stepInputs.frozen) {
+        this.feedback.throwAt = now;
+        this.feedback.throwKind = thrown.id;
+      }
     }
     const slot = this.outCount < this.out.length ? this.outCount : this.out.length - 1;
     const cmd = this.out[slot] as InputCmd;
@@ -1090,6 +1103,13 @@ export class GameScreen {
     this.remotes.update(dtMs, this.interp, renderT, from, now);
     this.interp.prune(serverNow, 2000);
     if (this.snap) this.zones.update(this.snap.objective.zones, this.myTeam, dtMs);
+    const thrown = (now - this.feedback.throwAt) / 1000;
+    if (thrown >= 0 && thrown < THROW_RELEASE_SEC) {
+      // la mano suelta lo lanzado un poco por delante y por debajo de los ojos
+      const cp = Math.cos(this.viewPitch) * 0.6, h = this.throwHand;
+      h.x = this.eye.x + Math.sin(this.viewYaw) * cp; h.y = this.eye.y + Math.sin(this.viewPitch) * 0.6 - 0.1; h.z = this.eye.z + Math.cos(this.viewYaw) * cp;
+      this.entities.throwing(THROW_RELEASE_SEC - thrown, h);
+    }
     this.entities.update(dtMs);
     this.effects.update(dtMs);
     this.visual.update(dtMs, cam.position);
@@ -1116,12 +1136,20 @@ export class GameScreen {
     v.meleeT = w.meleeLeftMs > 0 ? Math.min(1, 1 - w.meleeLeftMs / this.feedback.meleeTotal) : null;
     const th = now - this.feedback.throwAt;
     v.throwT = th >= 0 && th < 650 ? th / 650 : null;
+    v.throwKind = this.feedback.throwKind;
     v.lookDeltaYaw = this.lastLookYaw;
     v.lookDeltaPitch = this.lastLookPitch;
     v.reduceMotion = S.graphics.reduceMotion || S.accessibility.reduceCameraMotion;
     v.hidden = !alive || taken || this.state !== 'playing';
     this.vm.update(dtMs, this.vmOverride ?? v);
-    this.screenFxScope((alive || this.vmOverride !== null) && adsInfo.scopeOverlay);
+    const scope = this.vm.getAdsInfo();
+    if (this.ui && (scope.scopeT > 0 || this.scope?.visible)) {
+      this.scope ??= new ScopeView(this.ui.layer);
+      this.scope.update(dtMs, {
+        t: alive || this.vmOverride !== null ? scope.scopeT : 0, radius: scope.scopeRadius,
+        yaw: this.lastLookYaw, pitch: this.lastLookPitch, kick: fxo.pitch, reduceMotion: v.reduceMotion,
+      });
+    }
 
     // 7. audio
     const a = this.audio();
@@ -1148,22 +1176,7 @@ export class GameScreen {
     this.onFrame?.(dtMs, this);
   }
 
-  private scopeEl: HTMLElement | null = null;
-  private scopeOn = false;
-  private screenFxScope(on: boolean): void {
-    if (on === this.scopeOn) return;
-    this.scopeOn = on;
-    if (!this.scopeEl && this.ui) {
-      const el = document.createElement('div');
-      el.style.cssText = 'position:absolute;inset:0;pointer-events:none;display:none;background:radial-gradient(circle at center,transparent 0,transparent 34vh,#000 34.4vh);';
-      const cross = document.createElement('div');
-      cross.style.cssText = 'position:absolute;left:50%;top:50%;width:68vh;height:68vh;transform:translate(-50%,-50%);background:linear-gradient(#000,#000) center/1px 100% no-repeat,linear-gradient(#000,#000) center/100% 1px no-repeat;opacity:.85;';
-      el.appendChild(cross);
-      this.ui.layer.prepend(el);
-      this.scopeEl = el;
-    }
-    if (this.scopeEl) this.scopeEl.style.display = on ? '' : 'none';
-  }
+  private scope: ScopeView | null = null;
 
   private updateDiagnostics(now: number): void {
     const st = this.session.transport.stats;
@@ -1289,7 +1302,7 @@ export class GameScreen {
     }
     restoreMenuScene();
     this.screenFx?.dispose();
-    this.scopeEl?.remove();
+    this.scope?.dispose();
     this.hint?.remove();
     this.loadingEl?.remove();
     this.ui?.dispose();

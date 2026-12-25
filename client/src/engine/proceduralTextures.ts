@@ -55,6 +55,7 @@ export type SpriteKind =
   | 'reticleHolo'
   | 'reticleChevron'
   | 'reticleScope'
+  | 'lensRing'
   | 'hexGrid'
   | 'stripesAlpha';
 
@@ -815,6 +816,42 @@ export function generateCamo(kind: CamoPatternKind, colors: string[], size: numb
 // Sprites (particles, decals, reticles)
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Reticle of the rifle scopes: fine mil-dot cross, heavy posts from 5 mil out and a lit dot in the middle. Drawn in its own
+ * colours. The HUD view of the scope uses it too (ui/hud/scopeView.ts).
+ */
+export function drawScopeReticle(ctx: CanvasRenderingContext2D, size: number): void {
+  const h = size / 2;
+  const mil = size * 0.036;
+  const line = (x0: number, y0: number, x1: number, y1: number, w: number): void => {
+    ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  };
+  ctx.strokeStyle = 'rgba(4,5,6,0.96)';
+  ctx.fillStyle = 'rgba(4,5,6,0.96)';
+  const thin = Math.max(1, size * 0.0022);
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+    line(h + dx * mil * 0.3, h + dy * mil * 0.3, h + dx * mil * 10, h + dy * mil * 10, thin);
+    line(h + dx * mil * 10, h + dy * mil * 10, h + dx * h, h + dy * h, size * 0.011);
+    for (let i = 1; i < 10; i++) {
+      const c = i * mil;
+      if (i % 5 === 0) line(h + dx * c - dy * mil * 0.5, h + dy * c - dx * mil * 0.5, h + dx * c + dy * mil * 0.5, h + dy * c + dx * mil * 0.5, thin * 1.3);
+      else {
+        ctx.beginPath();
+        ctx.arc(h + dx * c, h + dy * c, size * 0.0036, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.fillStyle = 'rgba(255,46,28,1)';
+  ctx.beginPath();
+  ctx.arc(h, h, size * 0.0042, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 export function generateSprite(kind: SpriteKind, size = 128): HTMLCanvasElement {
   const c = makeCanvas(size);
   const ctx = ctx2d(c);
@@ -1082,33 +1119,19 @@ export function generateSprite(kind: SpriteKind, size = 128): HTMLCanvasElement 
       break;
     }
     case 'reticleScope': {
-      ctx.fillStyle = 'rgba(30,40,45,0.25)';
-      ctx.fillRect(0, 0, size, size);
-      ctx.strokeStyle = 'rgba(0,0,0,1)';
-      ctx.lineWidth = size * 0.008;
-      ctx.beginPath();
-      ctx.moveTo(0, h);
-      ctx.lineTo(size, h);
-      ctx.moveTo(h, 0);
-      ctx.lineTo(h, size);
-      ctx.stroke();
-      ctx.lineWidth = size * 0.03;
-      for (const [x0, y0, x1, y1] of [
-        [0, h, size * 0.3, h],
-        [size * 0.7, h, size, h],
-        [h, size * 0.7, h, size],
-      ] as const) {
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.stroke();
-      }
-      ctx.fillStyle = 'rgba(255,60,40,1)';
-      ctx.beginPath();
-      ctx.arc(h, h, size * 0.012, 0, Math.PI * 2);
-      ctx.fill();
+      drawScopeReticle(ctx, size);
       break;
     }
+    case 'lensRing':
+      // shadow of a scope seen from off its axis: clear in the middle, black at the rim
+      radial([
+        [0, 'rgba(0,0,0,0)'],
+        [0.8, 'rgba(0,0,0,0)'],
+        [0.92, 'rgba(0,0,0,0.42)'],
+        [0.985, 'rgba(0,0,0,1)'],
+        [1, 'rgba(0,0,0,1)'],
+      ]);
+      break;
     case 'hexGrid': {
       ctx.strokeStyle = 'rgba(255,255,255,0.9)';
       ctx.lineWidth = size * 0.02;

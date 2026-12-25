@@ -5,6 +5,13 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 ## [0.1.0] — Sin publicar (en desarrollo, 2026-12-22)
 
 ### Añadido
+- **Accesorios, equipo, apoyos y muñecos modelados en Blender** ([docs/BLENDER.md](docs/BLENDER.md)): miras, cañones, cargadores, empuñaduras, culatas y
+  láseres; granadas, dispositivos y barrera; torreta, drones, cañonero, suministros y bomba; muñecos del campo de tiro. Cada uno se mueve según su función.
+- **Miras de francotirador** rehechas: la lente deja ver a través del tubo, la vista completa funde desde el arma sin salto y la sombra acompaña al giro y
+  al retroceso. Retícula nueva, igual en el arma y a pantalla completa.
+- **Granadas**: la mano enseña la que se lanza, y sale de ella al abrirse; antes ya volaba con la mano cerrada.
+- **Torreta, dron y cañonero propios**: su dueño ya ve y oye sus disparos. Los de los demás hacían disparar también al soldado que los llamó.
+- **Bomba plantada**: su pantalla enseña la cuenta atrás de la ronda.
 - **Las 18 armas modeladas en Blender** ([docs/BLENDER.md](docs/BLENDER.md)): las 17 que faltaban, cada una con su silueta, acabados, grabados y piezas
   móviles. Se descargan solo las de la partida. Cierre, palanca, corredera y gatillo se mueven según el arma; las recargas con clip valen para todas las
   armas largas de cargador; las pistolas vacías quedan abiertas; las armas pesadas tardan más en seguir la mirada. El soldado tiene mangas y hombros menos
