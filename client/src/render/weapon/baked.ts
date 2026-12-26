@@ -93,10 +93,20 @@ function modelOf(assets: AssetManager, id: ModelId | undefined, lod: 0 | 1): Bak
 
 /** What the builder may leave out of a weapon that has a model. */
 export function bakedParts(models: Readonly<Record<PartSource, BakedModel | null>>): BakedParts {
+  const placed: PlacedPart[] = [];
   return {
     has: (g, src = 'gun') => !!models[src]?.doc.meshes.has(g),
     used: new Set(),
-    placed: [],
+    placed,
+    magazine(own) {
+      const of = (src: PartSource): PartRef[] => placed.filter((p) => p.src === src && p.at.node === 'mag' && p.group !== 'tirador');
+      return (['gun', 'rifle', 'acc', 'mag'] as const).flatMap((src) => {
+        const refs = src === 'gun' ? [...own, ...of(src)] : of(src);
+        const doc = models[src]?.doc;
+        if (!doc || !refs.length) return [];
+        return [...bakedGeometry(doc, refs, 0, { x: 0, y: 0, z: 0 }).values()].map((d) => ({ positions: d.positions!, indices: d.indices! }));
+      });
+    },
   };
 }
 

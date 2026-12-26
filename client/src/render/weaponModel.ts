@@ -278,8 +278,9 @@ export function buildWeaponMesh(
   const sight = anchorNode(`weapon:${tag}:sight`, scene, root, layout.sightEye);
   const gripR = anchorNode(`weapon:${tag}:gripR`, scene, root, layout.gripR);
   const gripL = anchorNode(`weapon:${tag}:gripL`, scene, root, layout.gripL);
-  // the speed loader is in a pocket until the reload brings it out
-  const loader = body === 'revolver' ? magNode.getChildMeshes(true) : [];
+  // the speed loader, or the shell of a tube, is in a pocket until the reload brings it out
+  const pocketed = body === 'revolver' || layout.magKind === 'tube';
+  const loader = pocketed ? magNode.getChildMeshes(true) : [];
   const showLoader = (on: boolean): void => {
     for (const m of loader) m.isVisible = on;
   };
@@ -415,7 +416,7 @@ export function buildWeaponMesh(
     },
     setMagOffset(x: number, y: number, z: number, rx = 0, rz = 0): void {
       magNode.position.set(magRest.x + x, magRest.y + y, magRest.z + z);
-      if (body === 'revolver') showLoader(Math.abs(x) + Math.abs(y) + Math.abs(z) > 0.012);
+      if (pocketed) showLoader(body === 'revolver' ? Math.abs(x) + Math.abs(y) + Math.abs(z) > 0.012 : y < -0.012);
       if (rx !== 0 || rz !== 0) {
         magNode.rotationQuaternion ??= new Quaternion();
         Quaternion.RotationYawPitchRollToRef(0, rx, rz, magNode.rotationQuaternion);

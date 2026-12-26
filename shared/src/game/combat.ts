@@ -460,7 +460,11 @@ export function revealToEnemies(g: Game, p: SimPlayer, until: number, radarSourc
 export function setReveal(p: SimPlayer, group: number, until: number, by: number | null = null): void {
   const cur = p.reveal.get(group) ?? 0;
   if (until > cur) p.reveal.set(group, until);
-  if (by === null) return;
+  if (by !== null) markRecon(p, group, until, by);
+}
+
+/** Whose recon helps `group` with `p` until then (recon assist); does not reveal anything by itself. */
+export function markRecon(p: SimPlayer, group: number, until: number, by: number): void {
   const r = p.revealBy.get(group);
   if (!r) p.revealBy.set(group, { by, until });
   else if (until >= r.until) { r.by = by; r.until = until; }

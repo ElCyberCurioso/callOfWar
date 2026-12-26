@@ -2,17 +2,19 @@
  * Scorestreak activation (`{a:'streak', slot, target?}`) and streak entities / team radars.
  */
 import type { Vec3 } from '../types/math';
-import type { StreakId } from '../types/content';
+import type { StreakDef, StreakId } from '../types/content';
+import type { RadarContact } from '../types/game';
 import { STREAK_BY_ID } from '../content/streaks';
 import { traceShot } from '../sim/ballistics';
 import type { ShotTarget } from '../sim/ballistics';
 import { spreadDirection } from '../sim/weapon';
+import { streakHandsMs } from '../sim/hands';
 import { rngNext } from '../sim/rng';
 import { PLAYER_RADIUS } from '../constants/index';
 import type { Game, SimEntity, SimPlayer } from './state';
 import { ES, emit, groupOf } from './state';
 import { GAME_TUNING } from './tuning';
-import { applyDamage, explode, setReveal } from './combat';
+import { applyDamage, explode, markRecon, setReveal } from './combat';
 import { destroyEntity, entityDisabled, spawnEntity, isStreakKind, isEquipmentKind, isAbilityKind } from './entities';
 import { refillPlayer } from './players';
 import { canSeePlayer, playerEye, roundV, sightClear, yawTo, pitchTo } from './util';
@@ -43,17 +45,63 @@ function skyImpact(g: Game, x: number, z: number): number {
   return hit ? hit.point.y : g.cfg.map.bounds.min.y;
 }
 
-export function activateStreak(g: Game, p: SimPlayer, slot: number, target?: Vec3): boolean {
-  if (!g.rules.streaks || !p.alive || g.ended) return false;
-  if (slot < 0 || slot > 2 || !Number.isInteger(slot)) return false;
+/** The streak in `slot` if `p` may use it now (says why not when it is the EMP). */
+function readyStreak(g: Game, p: SimPlayer, slot: number): StreakDef | null {
+  if (!g.rules.streaks || !p.alive || g.ended) return null;
+  if (slot < 0 || slot > 2 || !Number.isInteger(slot)) return null;
   const id = p.lo.streaks[slot];
-  if (!id || !p.streakReady[slot]) return false;
+  if (!id || !p.streakReady[slot]) return null;
   const def = STREAK_BY_ID[id];
-  if (!def) return false;
+  if (!def) return null;
   if (p.fx.empMs > 0) {
     emit(g, { player: p.id }, { e: 'msg', key: 'streak_emp' });
+    return null;
+  }
+  return def;
+}
+
+/** How long a request waits for the hands to finish what they are doing. */
+const CAST_WAIT_MS = 2500;
+
+/**
+ * Asks for a streak: the player takes the device out as soon as the hands are free, and the streak is activated
+ * when they press the button (`releaseCast`). Dying before that cancels it, and the streak is kept.
+ */
+export function requestStreak(g: Game, p: SimPlayer, slot: number, target?: Vec3): boolean {
+  if (p.cast) return false;
+  const def = readyStreak(g, p, slot);
+  if (!def) return false;
+  if (def.id === 'auto_turret' && !placeInFront(g, p, TURRET_DIST)) {
+    emit(g, { player: p.id }, { e: 'msg', key: 'streak_blocked' });
     return false;
   }
+  const aim = target && Number.isFinite(target.x) && Number.isFinite(target.z) ? { x: target.x, y: Number.isFinite(target.y) ? target.y : 0, z: target.z } : undefined;
+  p.cast = { slot, streak: def.id, target: aim ?? (def.activation === 'target' ? aimPoint(g, p) : undefined), until: g.time + CAST_WAIT_MS };
+  return true;
+}
+
+/** The device comes out: the others nearby notice. Returns the length of the gesture (ms). */
+export function beginCast(g: Game, p: SimPlayer, streak: StreakId): number {
+  if (p.cast) p.cast.until = Infinity;
+  emit(g, { near: roundV(p.move.pos), radius: GAME_TUNING.actionSoundRadius }, { e: 'streak_cast', id: p.id, streak });
+  return streakHandsMs(streak);
+}
+
+/** The button is pressed. */
+export function releaseCast(g: Game, p: SimPlayer): boolean {
+  const c = p.cast;
+  p.cast = null;
+  if (!c || p.lo.streaks[c.slot] !== c.streak) return false;
+  return activateStreak(g, p, c.slot, c.target);
+}
+
+const TURRET_DIST = 1.6;
+
+/** Effect of a streak, at once. */
+export function activateStreak(g: Game, p: SimPlayer, slot: number, target?: Vec3): boolean {
+  const def = readyStreak(g, p, slot);
+  if (!def) return false;
+  const id = def.id;
   const T = g.time;
   const grp = groupOf(g, p);
   let tgt: Vec3 | undefined;
@@ -143,7 +191,7 @@ export function activateStreak(g: Game, p: SimPlayer, slot: number, target?: Vec
       break;
     }
     case 'auto_turret': {
-      const pos = placeInFront(g, p, 1.6);
+      const pos = placeInFront(g, p, TURRET_DIST);
       if (!pos) {
         emit(g, { player: p.id }, { e: 'msg', key: 'streak_blocked' });
         return false;
@@ -225,7 +273,7 @@ export function activateStreak(g: Game, p: SimPlayer, slot: number, target?: Vec
 function radarOf(g: Game, grp: number, owner: number) {
   let r = g.radar.get(grp);
   if (!r) {
-    r = { reconUntil: 0, nextSweep: 0, advUntil: 0, nextAdv: 0, owner };
+    r = { reconUntil: 0, nextSweep: 0, advUntil: 0, nextAdv: 0, owner, sweep: 0, contacts: [] };
     g.radar.set(grp, r);
   }
   r.owner = owner;
@@ -255,35 +303,39 @@ function placeInFront(g: Game, p: SimPlayer, d: number): Vec3 | null {
 
 // ============================================================ radars (per substep)
 
+/**
+ * A radar does not follow anybody: every sweep takes the position of all the enemies at that instant and sends it to
+ * the group, whose minimap lets the dots fade until the next one. Between sweeps nobody knows where they went.
+ */
 export function tickRadars(g: Game): void {
   const T = g.time;
   for (const [grp, r] of g.radar) {
-    const jammed = (g.jammedUntil.get(grp) ?? 0) > T;
-    if (r.reconUntil > T && T >= r.nextSweep) {
-      const def = STREAK_BY_ID.recon_radar;
-      const refresh = def.params.refreshMs ?? 4000;
-      r.nextSweep = T + refresh;
-      if (!jammed) {
-        for (const q of g.list) {
-          if (!q.alive || groupOf(g, q) === grp || q.lo.perks.radarImmune) continue;
-          const moving = Math.hypot(q.move.vel.x, q.move.vel.z) > 1.0 && q.move.stance !== 2;
-          const firing = T - q.lastFireAt < refresh && !q.lastFireSuppressed;
-          if ((def.params.revealStationary ?? 0) > 0 || moving || firing) setReveal(q, grp, T + refresh, r.owner);
-        }
-      }
-    }
-    if (r.advUntil > T && T >= r.nextAdv) {
-      const def = STREAK_BY_ID.advanced_radar;
-      const refresh = def.params.refreshMs ?? 1500;
-      r.nextAdv = T + refresh;
-      if (!jammed) {
-        for (const q of g.list) {
-          if (!q.alive || groupOf(g, q) === grp || q.lo.perks.radarImmune) continue;
-          setReveal(q, grp, T + refresh + 250, r.owner);
-        }
-      }
-    }
+    if (r.advUntil > T) {
+      if (T >= r.nextAdv) r.nextAdv = T + sweep(g, grp, r, STREAK_BY_ID.advanced_radar);
+    } else if (r.reconUntil > T && T >= r.nextSweep) r.nextSweep = T + sweep(g, grp, r, STREAK_BY_ID.recon_radar);
   }
+}
+
+function sweep(g: Game, grp: number, r: ReturnType<typeof radarOf>, def: StreakDef): number {
+  const refresh = def.params.refreshMs ?? 2500;
+  if ((g.jammedUntil.get(grp) ?? 0) > g.time) return refresh;
+  const facing = (def.params.showFacing ?? 0) > 0;
+  const contacts: RadarContact[] = [];
+  r.sweep = g.time;
+  r.contacts.length = 0;
+  for (const q of g.list) {
+    if (!q.alive || groupOf(g, q) === grp || q.lo.perks.radarImmune) continue;
+    const c: RadarContact = { x: Math.round(q.move.pos.x * 10) / 10, z: Math.round(q.move.pos.z * 10) / 10 };
+    if (facing) c.yaw = Math.round(q.move.yaw * 100) / 100;
+    contacts.push(c);
+    r.contacts.push({ id: q.id, pos: { x: q.move.pos.x, y: q.move.pos.y, z: q.move.pos.z } });
+    markRecon(q, grp, g.time + refresh, r.owner);
+  }
+  for (const p of g.list) {
+    if (p.bot || groupOf(g, p) !== grp || p.fx.empMs > 0 || p.fx.jammed) continue;
+    emit(g, { player: p.id }, { e: 'radar_ping', streak: def.id, ms: refresh, contacts });
+  }
+  return refresh;
 }
 
 // ============================================================ streak entities

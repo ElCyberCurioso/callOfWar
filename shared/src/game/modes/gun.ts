@@ -3,7 +3,7 @@
  * final weapon wins. Melee kills demote the victim; suicides demote the suicider.
  */
 import { GUN_GAME_PROGRESSION, MODE_PARAMS } from '../../content/modes';
-import { createWeaponRuntime } from '../../sim/weapon';
+import { createWeaponRuntime, drawFresh } from '../../sim/weapon';
 import type { Game, SimPlayer } from '../state';
 import { emit } from '../state';
 import { applyLoadout } from '../players';
@@ -42,9 +42,12 @@ export function setLevel(g: Game, p: SimPlayer, level: number): void {
   if (lv === p.gunLevel) return;
   p.gunLevel = lv;
   const prevBtn = p.weapon.prevBtn;
+  const from = p.lo.stats[p.weapon.active];
   applyLoadout(g, p);
   if (p.alive) {
     p.weapon = createWeaponRuntime(p.lo.stats[0], p.lo.stats[1]);
+    // the kill sinks in, the old weapon goes away and the new one comes up and is chambered
+    drawFresh(p.weapon, p.lo.stats, 0, from, p.lo.perks.switchSpeedMult);
     p.weapon.prevBtn = prevBtn;
     p.weapon.triggerLatch = true;
   }

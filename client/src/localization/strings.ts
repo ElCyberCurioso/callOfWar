@@ -1,5 +1,9 @@
+import { DEV_STRINGS } from './strings.dev';
+import { MENU_STRINGS } from './strings.menu';
+
 /** Textos de la interfaz: [español, inglés]. Las dos columnas comparten claves por construcción (y se verifica en tests). */
 export const STRINGS: Record<string, [string, string]> = {
+  ...MENU_STRINGS, ...DEV_STRINGS,
   // ---- común
   'common.accept': ['Aceptar', 'Accept'], 'common.back': ['Volver', 'Back'], 'common.cancel': ['Cancelar', 'Cancel'], 'common.close': ['Cerrar', 'Close'],
   'common.confirm': ['Confirmar', 'Confirm'], 'common.home': ['Inicio', 'Home'], 'common.loading': ['Cargando…', 'Loading…'], 'common.lvl': ['Nv.', 'Lv.'],
@@ -163,7 +167,7 @@ export const STRINGS: Record<string, [string, string]> = {
   'ch.cross': ['Cruz', 'Cross'], 'ch.tcross': ['Cruz en T', 'T-cross'], 'ch.dot': ['Punto', 'Dot'], 'ch.circle': ['Círculo', 'Circle'], 'ch.chevron': ['Galón', 'Chevron'],
   // ---- créditos
   'credits.original': ['ZERO FRONT es un proyecto original. Todos los personajes, armas, mapas, nombres y marcas son ficticios.', 'ZERO FRONT is an original project. All characters, weapons, maps, names and brands are fictional.'],
-  'credits.assets': ['Recursos', 'Assets'], 'credits.procedural': ['Todos los gráficos, iconos, modelos y sonidos se generan de forma procedural; no se usan recursos externos con derechos.', 'All graphics, icons, models and sounds are procedurally generated; no third-party copyrighted assets are used.'],
+ 
   'credits.licenses': ['Licencias', 'Licenses'], 'credits.licensesText': ['El juego incluye software libre de terceros.', 'The game includes third-party open-source software.'], 'credits.showLicenses': ['Ver licencias', 'View licenses'], 'credits.licensesFailed': ['No se han podido cargar las licencias.', 'The licenses could not be loaded.'],
   // ---- HUD / overlays
   'hud.reload': ['Recargar', 'Reload'], 'hud.reloading': ['Recargando…', 'Reloading…'], 'hud.noAmmo': ['Sin munición', 'No ammo'], 'hud.lowAmmo': ['Munición baja', 'Low ammo'], 'hud.spectating': ['Observando a {name}', 'Spectating {name}'],

@@ -51,6 +51,14 @@ Eventos: `killfeed({killer,victim,weapon,headshot,killerSide,victimSide,self?})`
 ## Ajustes y atajos (`settings/model.ts`)
 `Settings`, `ACTIONS`, `DEFAULT_BINDINGS` (códigos `KeyboardEvent.code` o `Mouse0..2`), `findConflicts`, `rebind`, `COLORBLIND_PALETTES`. La UI escribe los ajustes; el juego lee `getSettings().controls.bindings` y `accessibility`. Los colores del HUD salen de `hudPalette(settings)` (personalizados o los del modo daltónico) y se aplican como variables CSS en `settings/apply.ts`. `graphics.resolution` fija las líneas de la imagen (0 = nativa) y los perfiles gráficos no la tocan. `HudFrame.ping` es `null` si no se muestra. El volumen «Chat de voz» es el mismo valor que en Social.
 
+## Piezas visuales de los menús
+Criterio: primero la imagen o el esquema, después el nombre, y el texto secundario en `tip()` o `more()` (los dos funcionan con teclado). Nada de emojis: `icon()` o `glyph()`.
+- `components/art.ts`: `artImg(kind, id)` muestra `public/img/<kind>/<id>.webp` (`streaks`, `weapons`, `attachments`, `equipment`, `abilities`, `maps`, `operators`) y, si falta, un dibujo de reserva. También lo usan las rachas del HUD.
+- `components/visual.ts`: `screenHead`, `tip`, `more`, `choiceGrid` (grupo de radios con imagen; cada opción lleva `data-value`), `mapChoices`, `modeChoices`, `keepFocus` (conserva el foco al repintar, por `data-key`), `emptyArt`.
+- `components/schemes.ts`: esquemas SVG de modos, rachas, alcance y ajustes. Colores: cian aliado, rojo enemigo, ámbar objetivo. `components/charts.ts`: anillo, radar, línea, barras.
+- `components/items.ts`: ficha común de equipo, habilidades, ventajas y rachas.
+- `modal(..., { leave: true })` se cierra al cambiar de pantalla.
+
 ## Contenido en dos idiomas (`localization/content.ts`)
 Los catálogos de `S/content` están en español. Al pasar a inglés, `setLanguage` cambia `name`/`description` de sus propios objetos con los textos de `content.en.ts` (por id) y al volver los restaura; la interfaz los lee como siempre. No guardar esos textos en constantes de módulo. Los mapas se traducen en `core/maps.ts` y los errores de clase con `loadoutErrorText`. `content.test.ts` falla si falta algún id.
 

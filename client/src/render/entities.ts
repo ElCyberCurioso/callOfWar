@@ -11,7 +11,6 @@
  * a kind cost one draw call per template part. Colours: ally/self cyan, enemy red, neutral amber.
  * Zone / bomb-site visuals live in {@link ZoneVisuals} (re-exported here).
  */
-import { EQUIPMENT_BY_ID } from '@zf/shared/content/equipment';
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
@@ -122,8 +121,6 @@ interface Ent {
   phase: number;
   trailAcc: number;
   landedT: number;
-  /** Still in the thrower's hand until this time (own throws only); 0 = not held. */
-  heldUntil: number;
 }
 
 function angDiff(a: number, b: number): number {
@@ -161,9 +158,6 @@ function noise(t: number): number {
 }
 
 export class EntityVisuals {
-  /** Own throw in progress: when the hand opens (clock of `update`) and where it is. */
-  private releaseAt = 0;
-  private readonly hand = { x: 0, y: 0, z: 0 };
   private gfx: GraphicsSettings;
   private cheap: boolean;
   private readonly ents = new Map<number, Ent>();
@@ -340,7 +334,6 @@ export class EntityVisuals {
         phase: ((s.id * 0.6180339887) % 1) * TAU,
         trailAcc: 0,
         landedT: s.kind === 'supply_drop' && (s.state ?? 0) !== ES_FALLING ? now - 10 : -1,
-        heldUntil: relation === 'self' && now < this.releaseAt && s.kind in EQUIPMENT_BY_ID ? this.releaseAt : 0,
         motion: motion(now),
         gear: createGear(s.kind, s.state ?? 0, s.timeLeftMs ?? -1, s.hp ?? 1),
       };
@@ -410,17 +403,6 @@ export class EntityVisuals {
       m.aimYaw = Math.atan2(to.x - from.x, to.z - from.z);
       m.aimPitch = -Math.atan2(to.y - from.y, Math.hypot(to.x - from.x, to.z - from.z));
     }
-  }
-
-  /**
-   * The local player is throwing: the simulation launches the object as soon as the key goes down, but the hand opens
-   * `releaseIn` seconds later, at `hand`. Until then their own object stays hidden.
-   */
-  throwing(releaseIn: number, hand: Readonly<{ x: number; y: number; z: number }>): void {
-    this.releaseAt = this.time + releaseIn;
-    this.hand.x = hand.x;
-    this.hand.y = hand.y;
-    this.hand.z = hand.z;
   }
 
   remove(id: number): void {
@@ -521,15 +503,6 @@ export class EntityVisuals {
     for (const t of this.tplList) t.begin();
     for (let i = 0; i < this.list.length; i++) {
       const e = this.list[i] as Ent;
-      if (e.heldUntil > this.time) continue;
-      if (e.heldUntil > 0) {
-        // it leaves the hand now and catches up with the simulated one
-        e.heldUntil = 0;
-        e.born = this.time;
-        e.x = this.hand.x;
-        e.y = this.hand.y;
-        e.z = this.hand.z;
-      }
       this.integrate(e, dt);
       this.draw(e, dt);
     }

@@ -126,11 +126,13 @@ export function P(sim: MatchSim, id: number): SimPlayer {
   return p;
 }
 
-/** Teleport (re)spawn without spawn protection. */
+/** Teleport (re)spawn without spawn protection and with the weapon already drawn. */
 export function place(sim: MatchSim, id: number, pos: Vec3, yaw = 0, keepProtection = false): SimPlayer {
   const p = P(sim, id);
   spawnPlayer(sim.g, p, { pos: { ...pos }, yaw });
   if (!keepProtection) p.protectedUntil = sim.g.time;
+  p.weapon.switchLeftMs = 0;
+  p.weapon.switchFresh = false;
   p.move.yaw = yaw;
   p.lastCmd = { ...p.lastCmd, yaw, pitch: 0 };
   return p;
@@ -167,6 +169,12 @@ export function drive(sim: MatchSim, cmds: Record<number, Partial<InputCmd>>, n 
     }
     sim.step(now);
   }
+}
+
+/** Press `btn` once and let the gesture it starts finish (throw, ability…). */
+export function useHands(sim: MatchSim, id: number, btn: number, cmd: Partial<InputCmd> = {}): void {
+  drive(sim, { [id]: { ...cmd, btn } });
+  for (let i = 0; i < 180 && P(sim, id).weapon.busy !== 0; i++) drive(sim, { [id]: { ...cmd, btn: 0 } });
 }
 
 /** Advance time without inputs. */

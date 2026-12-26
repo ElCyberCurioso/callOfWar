@@ -158,7 +158,8 @@ export interface SimPlayer {
   /** Lag-comp rewind target of the input currently being processed. */
   rewindT: number;
   lastMeleeAt: number;
-  throwingUntil: number;
+  /** Racha pedida: se activa cuando termina el gesto (`HANDS.STREAK`). */
+  cast: { slot: number; target: Vec3 | undefined; streak: StreakId; until: number } | null;
   ammoRegenAcc: number;
 }
 
@@ -244,8 +245,8 @@ export interface Game {
   spawnUsedAt: Map<number, number>;
   /** group → jammed until (radar_jammer). */
   jammedUntil: Map<number, number>;
-  /** group → recon radar until / next sweep / advanced radar until. */
-  radar: Map<number, { reconUntil: number; nextSweep: number; advUntil: number; nextAdv: number; owner: number }>;
+  /** group → recon radar until / next sweep / advanced radar until, and what the last sweep saw. */
+  radar: Map<number, { reconUntil: number; nextSweep: number; advUntil: number; nextAdv: number; owner: number; sweep: number; contacts: Array<{ id: number; pos: Vec3 }> }>;
   shots: ShotRecord[];
   killcam: KillcamBuffer;
   bestPlay: { score: number; data: KillcamData } | null;

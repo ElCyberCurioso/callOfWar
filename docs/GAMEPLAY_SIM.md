@@ -41,6 +41,19 @@ tuning lives in `shared/src/game/tuning.ts` (`GAME_TUNING`).
   - fall damage starts above 13 m/s impact speed;
   - a suicide gives no score and, in Gun Game, demotes one level.
 
+## Busy hands
+
+`shared/src/sim/hands.ts` and `WeaponRuntime` (`busy`, `busyLeftMs`, `busyTotalMs`); the clock is the same in the server and in
+the client's prediction.
+
+- Throwing, using an ability, detonating a charge and calling a streak take time. Meanwhile there is no firing, aiming,
+  reloading or switching.
+- The effect comes when the hand does it: at 42 % of a throw (650–800 ms), at 62 % of the rest (abilities 650–950 ms,
+  detonator 620 ms, streaks 1350–1800 ms). Dying before that loses the gesture, not the streak or the grenade.
+- Others see it: flags `PF.DEVICE` and `PF.CALLING`, and the event `streak_cast` for whoever is near.
+- A switch puts the old weapon away and then draws the new one. A weapon that was never in these hands (Gun Game) is also
+  chambered; the kill leaves a short beat before the change.
+
 ## Medals and score
 
 All score goes through `awardScore`, which feeds streak points (`scoring.ts`).
@@ -62,8 +75,9 @@ All score goes through `awardScore`, which feeds streak points (`scoring.ts`).
 - Activating is refused under EMP. Target streaks (precision strike, gunship) take the map target or the
   crosshair hit point.
 - Effects:
-  - **recon_radar**: sweeps every 4 s and reveals enemies that move (not prone) or fire unsuppressed.
-  - **advanced_radar**: reveals all enemies every 1.5 s.
+  - **recon_radar**: a pulse every 2.6 s. Each pulse sends the team one `radar_ping` event with where every enemy is at that
+    instant; nothing is sent in between, so the minimap dot fades until the next pulse and then jumps to the new place.
+  - **advanced_radar**: the same every 1.3 s, with the direction each enemy faces.
   - **radar_jammer**: enemy groups get no reveals or minimap.
   - **supply_drop**: falls, then refills ammo and equipment and gives armour.
   - **scout_drone**: patrols and reveals.

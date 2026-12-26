@@ -2,7 +2,11 @@ import { h } from '../dom';
 import { t } from '../../localization';
 import { ensureName, offlineNotice, onServerKnown, onlineAvailable, type ScreenFactory } from '../app';
 import { api, ApiError, type CreateRoomBody } from '../../net/api';
-import { badge, emptyBlock, errorBlock, field, loadingBlock, numberInput, select, tabs, textInput, toast, sfx, toggle } from '../components/kit';
+import { badge, errorBlock, field, loadingBlock, numberInput, select, tabs, textInput, toast, sfx, toggle } from '../components/kit';
+import { artImg } from '../components/art';
+import { emptyArt, mapChoices, modeChoices, screenHead, tip } from '../components/visual';
+import { modeScheme } from '../components/schemes';
+import { icon } from '../icons';
 import { extractRoomCode } from '../../core/router';
 import { isMockMode } from '../../core/config';
 import { listMaps, type MapInfoLite } from '../../core/maps';
@@ -14,6 +18,12 @@ import { getProfile, setAdminToken } from '../../core/state';
 import { eventsPanel } from '../components/events';
 
 function mockCode(): string { let s = ''; for (let i = 0; i < ROOM_CODE_LENGTH; i++) s += ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)]; return s; }
+
+/** Mapa y modo elegidos en una sola imagen. La descripción del modo queda en su ayuda. */
+export function briefing(mapId: string, mapName: string, modeId: ModeId): HTMLElement {
+  const m = MODE_BY_ID[modeId];
+  return h('div', { class: 'briefing' }, artImg('maps', mapId), h('div', { class: 'over' }, modeScheme(modeId), h('div', null, h('b', null, mapName), h('span', { class: 'row' }, m?.name ?? modeId, m ? tip(m.description) : null))));
+}
 
 /** Crea sala (API o mock en dev) y navega a ella guardando el token de administración. */
 export async function createRoomAndGo(body: CreateRoomBody, go: (p: string) => void): Promise<void> {
@@ -46,31 +56,34 @@ const screen: ScreenFactory = async ({ route, router }) => {
         await createRoomAndGo({ name: `${getProfile().name || 'ZF'} · ${t('play.quickName')}`, isPublic: true, mapId: maps[0]?.id ?? 'foundry', modeId: 'tdm', maxPlayers: 12 }, go);
       } catch (e) { out.replaceChildren(errorBlock(t(e instanceof ApiError ? e.messageKey : 'err.generic'), () => void run())); }
     };
-    out.append(h('p', { class: 'muted' }, t('play.quickDesc')), h('div', null, h('button', { class: 'btn primary', onclick: () => void run() }, t('menu.quick'))),
+    out.append(h('section', { class: 'go' }, artImg('maps', maps[0]?.id ?? 'foundry', { eager: true }), h('div', null, h('h2', null, t('play.quickTitle')), h('p', null, t('play.quickDesc'))), h('button', { class: 'btn primary big', onclick: () => void run() }, t('menu.quick'))),
       eventsPanel((body) => void createRoomAndGo(body, go)));
     return out;
   };
 
   const create = (): HTMLElement => {
     const st = { name: `${getProfile().name || 'ZF'}`, isPublic: false, password: '', mapId: maps[0]?.id ?? 'foundry', modeId: 'tdm' as ModeId, maxPlayers: 12 };
-    const form = h('div', { class: 'col', style: 'max-width:520px' },
-      field(t('room.name'), textInput(st.name, (v) => (st.name = v), { max: 32 })),
-      h('div', { class: 'switch-wrap' }, toggle(st.isPublic, (v) => (st.isPublic = v)), h('span', null, t('room.public'))),
-      field(t('room.password'), textInput('', (v) => (st.password = v), { max: MAX_PASSWORD_LEN, password: true, placeholder: t('room.passwordOptional') })),
-      field(t('room.map'), select(st.mapId, maps.map((m) => [m.id, m.name] as [string, string]), (v) => (st.mapId = v))),
-      field(t('room.mode'), select<ModeId>(st.modeId, MODES.filter((m) => m.id !== 'training').map((m) => [m.id, m.name] as [ModeId, string]), (v) => (st.modeId = v))),
-      field(t('room.maxPlayers'), numberInput(st.maxPlayers, 2, MAX_PLAYERS_PER_ROOM, (v) => (st.maxPlayers = v))),
-      h('div', null, h('button', { class: 'btn primary', onclick: () => {
-        const mode = MODE_BY_ID[st.modeId];
-        const body: CreateRoomBody = { name: st.name.trim() || 'ZF', isPublic: st.isPublic, mapId: st.mapId, modeId: st.modeId, maxPlayers: Math.min(st.maxPlayers, mode?.maxPlayers ?? 12) };
-        if (st.password) body.password = st.password;
-        void createRoomAndGo(body, go);
-      } }, t('room.createBtn'))));
-    return form;
+    const card = h('div');
+    const drawCard = (): void => card.replaceChildren(briefing(st.mapId, maps.find((m) => m.id === st.mapId)?.name ?? st.mapId, st.modeId));
+    drawCard();
+    return h('div', { class: 'setup' },
+      h('div', { class: 'stack' },
+        h('section', null, h('h3', { class: 'sec' }, t('room.map')), mapChoices(maps, st.mapId, (v) => { st.mapId = v; drawCard(); })),
+        h('section', null, h('h3', { class: 'sec' }, t('room.mode')), modeChoices(st.modeId, (v) => { st.modeId = v; drawCard(); }))),
+      h('div', { class: 'col side' }, card,
+        field(t('room.name'), textInput(st.name, (v) => (st.name = v), { max: 32 })),
+        field(t('room.password'), textInput('', (v) => (st.password = v), { max: MAX_PASSWORD_LEN, password: true, placeholder: t('room.passwordOptional') })),
+        h('div', { class: 'row between' }, h('label', { class: 'field', style: 'width:130px' }, h('span', { class: 'field-label' }, t('room.maxPlayers')), numberInput(st.maxPlayers, 2, MAX_PLAYERS_PER_ROOM, (v) => (st.maxPlayers = v))), toggle(st.isPublic, (v) => (st.isPublic = v), t('room.public'))),
+        h('button', { class: 'btn primary big', onclick: () => {
+          const mode = MODE_BY_ID[st.modeId];
+          const body: CreateRoomBody = { name: st.name.trim() || 'ZF', isPublic: st.isPublic, mapId: st.mapId, modeId: st.modeId, maxPlayers: Math.min(st.maxPlayers, mode?.maxPlayers ?? 12) };
+          if (st.password) body.password = st.password;
+          void createRoomAndGo(body, go);
+        } }, t('room.createBtn'))));
   };
 
   const join = (): HTMLElement => {
-    const input = h('input', { type: 'text', placeholder: t('play.codeOrLink'), maxlength: 200, autofocus: true });
+    const input = h('input', { type: 'text', placeholder: t('play.codeOrLink'), spellcheck: 'false', maxlength: 200, autofocus: true });
     let watch = false;
     const doJoin = async (): Promise<void> => {
       const code = extractRoomCode(input.value);
@@ -78,7 +91,7 @@ const screen: ScreenFactory = async ({ route, router }) => {
       router.navigate(`/room/${code}`, watch ? { spectate: 1 } : undefined);
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') void doJoin(); });
-    return h('div', { class: 'col', style: 'max-width:520px' }, field(t('menu.joinRoom'), input),
+    return h('div', { class: 'panel col codebox', style: 'max-width:560px' }, field(t('menu.joinRoom'), input),
       toggle(false, (v) => (watch = v), t('play.asSpectator')),
       h('div', { class: 'row' },
         h('button', { class: 'btn primary', onclick: () => void doJoin() }, t('play.join')),
@@ -93,14 +106,20 @@ const screen: ScreenFactory = async ({ route, router }) => {
       try {
         let rooms: PublicRoomEntry[] = isMockMode() ? [] : await api.listPublicRooms({ mode: f.mode, map: f.map });
         rooms = rooms.filter((r) => (!f.mode || r.modeId === f.mode) && (!f.map || r.mapId === f.map));
-        list.replaceChildren(rooms.length === 0 ? emptyBlock(t('play.noRooms')) : h('table', { class: 'table' },
-          h('thead', null, h('tr', null, [t('room.name'), t('room.map'), t('room.mode'), t('play.players'), t('play.region'), ''].map((x) => h('th', null, x)))),
-          h('tbody', null, rooms.map((r) => h('tr', null,
-            h('td', null, r.name, ' ', r.hasPassword ? badge('🔒') : null, r.phase === 'playing' ? badge(t('phase.playing'), 'amber') : null),
-            h('td', null, maps.find((m) => m.id === r.mapId)?.name ?? r.mapId), h('td', null, MODE_BY_ID[r.modeId]?.name ?? r.modeId),
-            h('td', { class: 'num' }, `${r.players}/${r.maxPlayers}`), h('td', null, r.region),
-            h('td', null, h('button', { class: 'btn small', disabled: r.players >= r.maxPlayers, onclick: () => go(`/room/${r.code}`) }, t('play.join')),
-              r.phase === 'playing' ? h('button', { class: 'btn small ghost', disabled: r.players >= r.maxPlayers, onclick: () => router.navigate(`/room/${r.code}`, { spectate: 1 }) }, t('room.watch')) : null))))));
+        list.replaceChildren(rooms.length === 0
+          ? emptyArt('matches', t('play.noRooms'), h('button', { class: 'btn primary', onclick: () => { tab = 'create'; render(); } }, t('menu.createRoom')))
+          : h('div', { class: 'rooms' }, rooms.map((r) => {
+            const full = r.players >= r.maxPlayers;
+            return h('article', { class: 'room-card', 'aria-label': r.name },
+              h('div', { class: 'top' }, artImg('maps', r.mapId), modeScheme(r.modeId)),
+              h('div', { class: 'in' },
+                h('div', { class: 'row' }, h('b', null, r.name), r.hasPassword ? h('span', { title: t('room.password') }, icon('lock', 14)) : null, r.phase === 'playing' ? badge(t('phase.playing'), 'amber') : null),
+                h('div', { class: 'muted' }, `${maps.find((m) => m.id === r.mapId)?.name ?? r.mapId}, ${MODE_BY_ID[r.modeId]?.name ?? r.modeId}`),
+                h('div', { class: 'seats', 'aria-hidden': 'true' }, Array.from({ length: r.maxPlayers }, (_, i) => h('i', { class: i < r.players ? 'on' : '' }))),
+                h('div', { class: 'row between' }, h('span', { class: 'mono muted', title: t('play.region') }, `${r.players}/${r.maxPlayers} ${r.region}`),
+                  h('span', { class: 'row' }, r.phase === 'playing' ? h('button', { class: 'btn small ghost', disabled: full, onclick: () => router.navigate(`/room/${r.code}`, { spectate: 1 }) }, t('room.watch')) : null,
+                    h('button', { class: 'btn small primary', disabled: full, onclick: () => go(`/room/${r.code}`) }, t('play.join'))))));
+          })));
       } catch (e) { list.replaceChildren(errorBlock(t(e instanceof ApiError ? e.messageKey : 'err.generic'), () => void load())); }
     };
     void load();
@@ -118,7 +137,7 @@ const screen: ScreenFactory = async ({ route, router }) => {
       !online() ? null : tab === 'create' ? create() : tab === 'join' ? join() : tab === 'browse' ? browse() : quick());
   };
   render();
-  const el = h('div', null, h('div', { class: 'screen-head' }, h('button', { class: 'back', onclick: () => router.navigate('/') }, '← ' + t('common.back')), h('h1', null, t('menu.play'))), host);
+  const el = h('div', null, screenHead(t('menu.play'), () => router.navigate('/')), host);
   const off = isMockMode() ? null : onServerKnown(render);
   return { el, dispose() { off?.(); } };
 };

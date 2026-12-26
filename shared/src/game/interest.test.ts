@@ -7,7 +7,7 @@ import type { SpawnPoint } from '../types/map';
 import { applyDamage } from './combat';
 import { selectSpawn } from './spawns';
 import { activateStreak } from './streaks';
-import { box, drive, flatMap, humanSim, idle, P, place } from './testkit';
+import { box, drive, flatMap, humanSim, idle, P, place, useHands } from './testkit';
 
 function loadout(patch: Partial<ClassLoadout>): ClassLoadout {
   return { ...(JSON.parse(JSON.stringify(DEFAULT_CLASSES[0])) as ClassLoadout), ...patch };
@@ -68,7 +68,7 @@ describe('interest management', () => {
     expect(isQuiet(2)).toBe(false); // visible but too far to be heard
   });
 
-  it('recon radar reveals moving enemies except radar-immune (Espectro) ones', () => {
+  it('recon radar marks enemies, moving or not, except radar-immune (Espectro) ones', () => {
     const run = (perk: string | null): boolean => {
       const sim = humanSim({
         map: flatMap([WALL]),
@@ -79,11 +79,13 @@ describe('interest management', () => {
       });
       const a = place(sim, 1, { x: 0, y: 0, z: 0 }, 0);
       place(sim, 2, { x: 0, y: 0, z: 12 }, Math.PI);
-      drive(sim, { 2: { fwd: 1 } }, 30);
+      idle(sim, 1500);
       a.streakReady[0] = true;
+      sim.drainEvents();
       expect(activateStreak(sim.g, a, 0)).toBe(true);
-      drive(sim, { 2: { fwd: 1 } }, 2);
-      return sim.snapshotFor(1).players.some((p) => p.id === 2);
+      idle(sim, 50);
+      expect(sim.snapshotFor(1).players.some((p) => p.id === 2)).toBe(false);
+      return sim.drainEvents().some((x) => x.ev.e === 'radar_ping' && x.ev.contacts.length === 1);
     };
     expect(run(null)).toBe(true);
     expect(run('spectre')).toBe(false);
@@ -101,7 +103,7 @@ describe('interest management', () => {
     place(sim, 1, { x: 0, y: 0, z: 0 }, 0);
     place(sim, 2, { x: 0, y: 0, z: 14 }, Math.PI);
     place(sim, 3, { x: 2, y: 0, z: 0 }, 0);
-    drive(sim, { 2: { yaw: Math.PI, pitch: -1.0, btn: Btn.LETHAL } });
+    useHands(sim, 2, Btn.LETHAL, { yaw: Math.PI, pitch: -1.0 });
     idle(sim, 1500);
     const mine = [...sim.g.entities.values()].find((e) => e.kind === 'prox_mine');
     expect(mine).toBeDefined();

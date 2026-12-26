@@ -1,0 +1,46 @@
+.da-head { display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 12px; }
+.da-head .notice { flex: 1 1 360px; margin: 0; }
+.da-bar { margin-bottom: 4px; }
+.da-level { display: grid; grid-template-columns: 150px 1fr; gap: 22px; align-items: center; }
+.da-ring { width: 150px; height: 150px; border-radius: 50%; background: conic-gradient(var(--amber) var(--frac), rgba(230,228,223,.12) 0); display: grid; place-items: center; }
+.da-ring > div { width: 122px; height: 122px; border-radius: 50%; background: var(--carbon); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.da-ring b { font: 700 52px var(--mono); line-height: 1; }
+.da-ring span { color: var(--amber); font-size: 12px; letter-spacing: .2em; }
+.da-range-row { display: flex; gap: 10px; align-items: center; }
+.da-range-row input[type=number] { width: 92px; flex: none; }
+.da-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.da-steps { display: flex; gap: 4px; align-items: flex-end; height: 34px; }
+.da-steps i { width: 18px; background: rgba(230,228,223,.14); height: 12px; }
+.da-steps i:nth-child(2) { height: 22px; } .da-steps i:nth-child(3) { height: 34px; }
+.da-steps i.on { background: var(--amber); }
+.da-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.da-grid.small { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.da-grid.wide { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.da-tile { align-items: center; text-align: center; color: inherit; }
+.da-tile .bar { width: 100%; }
+.da-meta { justify-content: center; gap: 6px; }
+.da-art { display: flex; align-items: center; justify-content: center; width: 100%; height: 84px; }
+.da-art img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.da-art-streaks .icon { color: var(--amber); }
+.da-art-weapons .icon { color: var(--metal); }
+.da-empty { font-size: 40px; color: var(--metal); }
+.da-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.da-detail { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; }
+.da-camos { display: flex; flex-wrap: wrap; gap: 8px; }
+.da-camo { width: 42px; height: 42px; border: 1px solid var(--line2); padding: 0; }
+.da-camo.sel { outline: 3px solid var(--amber); outline-offset: 1px; }
+.da-camo.locked { opacity: .45; }
+.da-nums { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.da-num { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--metal); min-width: 0; }
+.da-num input[type=number], .da-num select { width: 100%; }
+.da-swatches { display: flex; height: 44px; width: 100%; }
+.da-swatches i { flex: 1; }
+.da-cardface { min-height: 84px; justify-content: center; text-shadow: 0 1px 3px #000; }
+.da-cardface .d { color: #fff; }
+.da-ch.done { border-color: var(--good); }
+.da-ch p { margin: 6px 0; font-size: 12px; }
+.da-ch .da-num { flex-direction: row-reverse; align-items: center; justify-content: flex-end; margin-top: 6px; }
+.da-ch .da-num input { width: 110px; }
+.da-rec { display: grid; grid-template-columns: 130px 1fr auto; gap: 12px; align-items: end; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.da-file { display: none; }
+@media (max-width: 640px) { .da-level { grid-template-columns: 1fr; justify-items: center; } .da-slots, .da-rec { grid-template-columns: 1fr; } }

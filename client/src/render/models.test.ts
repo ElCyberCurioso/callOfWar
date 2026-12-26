@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import { ATTACHMENTS } from '@zf/shared/content/attachments';
 import { WEAPONS } from '@zf/shared/content/weapons';
 import type { WeaponDef } from '@zf/shared/types/content';
@@ -18,6 +19,7 @@ import { parseGlb, type GlbDoc } from '../engine/glb';
 import { FP, fpClips, sampleFp, type FpClip } from './fpClips';
 import { bakedGeometry, bakedParts, weaponModelIds } from './weapon/baked';
 import { buildHandgun, buildLongGun, type AttachSet } from './weapon/bodies';
+import { magShapeOf } from './weapon/magGrip';
 import { WeaponGeo } from './weapon/wgeo';
 import { MODULE_SIZE, copies, fillBox, mapModules, moduleOf, type ModuleId } from './props/modules';
 
@@ -33,7 +35,7 @@ const GUNS = WEAPONS.map((def) => [def.id, def, load(weaponModelIds(def.id)[0]!)
 const props = load('props');
 const acc = load('accesorios');
 const mags = load('cargadores');
-const gear = (['equipo', 'rachas', 'dianas'] as const).map((id) => [id, load(id)] as const);
+const gear = (['equipo', 'rachas', 'dianas', 'manos'] as const).map((id) => [id, load(id)] as const);
 const MAPS: MapDef[] = [foundry, mirage, whiteout, terminal09, blackcurrent, skyline, range];
 
 describe('exported meshes', () => {
@@ -93,8 +95,9 @@ describe('weapons made in Blender', () => {
       }
       return z;
     };
-    // lenses, reticles and lights are drawn by the game on top of the model, and the crown of the barrel of the revolver
-    const left = [...wg.batches.values()].filter((b) => !b.geo.isEmpty() && !['glass', 'ret', 'emit'].includes(b.layer)).map((b) => `${b.group}:${b.layer}`).filter((k) => def.model.body !== 'revolver' || k !== 'static:metal');
+    // lenses, reticles and lights are drawn by the game on top of the model, and the crown of the barrel of the revolver;
+    // the shell in the fingers while a tube is loaded, too
+    const left = [...wg.batches.values()].filter((b) => !b.geo.isEmpty() && !['glass', 'ret', 'emit'].includes(b.layer)).map((b) => `${b.group}:${b.layer}`).filter((k) => def.model.body !== 'revolver' || k !== 'static:metal').filter((k) => def.id !== 'striker_m3' || k !== 'mag:metal');
     return { layout, parts, front, left };
   };
   const extent = (doc: GlbDoc, groups: string[], axis: 0 | 1 | 2): [number, number] => {
@@ -132,6 +135,38 @@ describe('weapons made in Blender', () => {
     const y = extent(doc, ['cargador'], 1);
     expect(y[0]).toBeLessThan(layout.magPivot.y);
     expect(y[1]).toBeGreaterThan(layout.magPivot.y - 0.005);
+  });
+
+  it.each(GUNS)('%s: the left hand closes on the magazine, whichever one is mounted', (id, def, doc) => {
+    if (id === 'striker_m3') return; // a tube is loaded shell by shell
+    for (const a of [null, ...ATTACHMENTS.filter((x) => x.slot === 'magazine' && def.allowedAttachments.includes(x.id))]) {
+      const { layout, parts } = build(def, doc, a ? { magazine: a } : {});
+      const mag = magShapeOf(parts.magazine(['cargador', 'base_plus'].filter((g) => parts.used.has(g))))!;
+      const h = layout.magHand;
+      const m = Matrix.Compose(Vector3.One(), Quaternion.RotationYawPitchRoll(h.ry, h.rx, h.rz), new Vector3(h.x, h.y, h.z));
+      const palm = Vector3.TransformCoordinates(new Vector3(0.03, -0.062, 0), m);
+      const name = `${a?.id ?? 'own'}: palm at ${palm.x.toFixed(3)} ${palm.y.toFixed(3)} ${palm.z.toFixed(3)}`;
+      if (def.model.body === 'revolver') {
+        expect(Math.abs(palm.y - (mag.base + mag.top) / 2), name).toBeLessThan(0.015);
+        continue;
+      }
+      expect(palm.y, name).toBeGreaterThan(mag.base - 0.005);
+      expect(palm.y, name).toBeLessThan(layout.magPivot.y - 0.005);
+      const cut = mag.cut(Math.max(palm.y, mag.base + 0.004))!;
+      expect(palm.z, name).toBeGreaterThan(cut.back - 0.004);
+      expect(palm.z, name).toBeLessThan(cut.front + 0.004);
+      if (!layout.isHandgun) expect(Math.abs(palm.x - cut.left), name).toBeLessThan(0.006);
+    }
+  });
+
+  it('the reload clips were animated with the hand where the AX-14 has it', () => {
+    const [, def, doc] = GUNS.find(([id]) => id === 'ax14')!;
+    const { magHand: h, magPivot } = build(def, doc).layout;
+    const py = readFileSync(fileURLToPath(new URL('../../../tools/blender/fp_anims.py', import.meta.url)), 'utf8');
+    const nums = (name: string): number[] => (new RegExp(`^${name} = (\\(.*?\\))\\s*(#|$)`, 'm').exec(py)![1]!.match(/-?[\d.]+/g) ?? []).map(Number);
+    const mine = [h.x, h.y, h.z, h.rx, h.ry, h.rz];
+    nums('MAG_HAND').forEach((v, i) => expect(v).toBeCloseTo(mine[i]!, 2));
+    expect(nums('MAG_PIVOT')[2]).toBeCloseTo(magPivot.z, 3);
   });
 
   it('attachments replace the part they sit on', () => {

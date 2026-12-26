@@ -5,7 +5,7 @@ import { rewindTime } from '../sim/lagcomp';
 import type { OutEvent } from '../types/game';
 import { applyDamage, killPlayer, revealToEnemies, setReveal } from './combat';
 import { isReplayable } from './replayable';
-import { box, drive, flatMap, humanSim, idle, P, place } from './testkit';
+import { box, drive, flatMap, humanSim, idle, P, place, useHands } from './testkit';
 import { playerEye, yawTo, pitchTo } from './util';
 
 function aimAt(sim: ReturnType<typeof humanSim>, from: number, to: number, part: 'head' | 'chest' = 'chest'): { yaw: number; pitch: number } {
@@ -247,7 +247,7 @@ describe('recon assist', () => {
     place(sim, 3, { x: 5, y: 0, z: 5 });
     p3.lo.ability = 'recon_pulse';
     p3.abilityCooldownMs = 0;
-    drive(sim, { 3: { btn: Btn.ABILITY } }, 2);
+    useHands(sim, 3, Btn.ABILITY);
     expect(kill(sim)).toEqual([[3, 25]]);
   });
 });

@@ -40,13 +40,16 @@ import { buildFpArms } from './avatar/fpArms';
 import { accentMat, gearMat, glovesMat, grenadeMat, metalMat, paintVertex, bakedArmsMat, onDemand, sleeveMat, type AvatarMatKey } from './avatar/amat';
 import type { Material } from '@babylonjs/core/Materials/material';
 import { awaitWeaponModel } from './weapon/baked';
+import { FP_HAND_BONES } from './avatar/fpHand';
+import { palmAt } from './weapon/bodies';
 import { buildWeaponMesh, type WeaponMesh } from './weaponModel';
+import { deviceHand, deviceHandTurn, HeldDevice, type DeviceKind } from './weapon/heldDevice';
 import { HeldGrenade } from './weapon/heldGrenade';
 import { FP, fpClips, sampleFp, type FpClip, type FpClips, type FpCue } from './fpClips';
 import { StepClock } from './stepClock';
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
-import { bump, clamp, clamp01, damp, easeInOutCubic, lerp, sinNoise, smoothstep, window01 } from '../animation/easing';
+import { bump, clamp, clamp01, damp, easeInOutCubic, easeOutQuad, lerp, sinNoise, smoothstep, window01 } from '../animation/easing';
 
 /** Layer of every viewmodel mesh (rendered only by the viewmodel camera). */
 export const VIEWMODEL_LAYER = 0x10000000;
@@ -86,6 +89,12 @@ export interface ViewModelInput {
    * 0.5..1 raises `activeSlot`.
    */
   switchT: number | null;
+  /** The weapon being raised was never in these hands: once up, it is chambered. */
+  switchFresh?: boolean;
+  /** Climbing progress 0..1 or null: the left hand goes to the ledge. */
+  mantleT?: number | null;
+  /** Both hands on the bomb (planting or defusing). */
+  working?: boolean;
   /** Inspect progress 0..1 or null. */
   inspectT: number | null;
   /** Melee (weapon bash) progress 0..1 or null. */
@@ -94,6 +103,15 @@ export interface ViewModelInput {
   throwT: number | null;
   /** Equipment id of what is being thrown (default: the fragmentation grenade). */
   throwKind?: string;
+  /** Length of the throw (s, default 0.65). */
+  throwSec?: number;
+  /** Killstreak, ability or detonator in the left hand: progress 0..1 or null. Its effect happens at ≈0.62. */
+  deviceT?: number | null;
+  deviceKind?: DeviceKind;
+  /** Streak or ability id: what its screen shows. */
+  deviceVariant?: string;
+  /** Length of the gesture (s). */
+  deviceSec?: number;
   /** Look delta this frame (rad, + = right / up) for sway. */
   lookDeltaYaw: number;
   lookDeltaPitch: number;
@@ -129,10 +147,7 @@ export interface AdsInfo {
   scopeRadius: number;
 }
 
-/** Length of the throw (GameScreen `throwT`). */
 const THROW_SEC = 0.65;
-/** Seconds from the key press until the hand lets go of what it throws. */
-export const THROW_RELEASE_SEC = 0.42 * THROW_SEC;
 
 const UA = 0.42;
 const FA = 0.4;
@@ -143,6 +158,7 @@ const VM_BONES: readonly BoneSpec[] = [
   { name: 'upperArmL', parent: null, x: -0.12, y: -0.32, z: 0.2 },
   { name: 'foreArmL', parent: 'upperArmL', x: 0, y: -UA, z: 0 },
   { name: 'handL', parent: 'foreArmL', x: 0, y: -FA, z: 0 },
+  ...FP_HAND_BONES,
 ];
 
 interface Pose {
@@ -168,10 +184,30 @@ function addPose(o: Pose, p: Pose, w: number): void {
 const SLIDE_RELEASE = 0.83;
 const HIP_LONG = pose(0.17, -0.235, 0.6, 0.0, -0.045, 0.03);
 const HIP_HAND = pose(0.12, -0.2, 0.62, 0.0, -0.035, 0.0);
+/** Turn of the left hand (camera space): carrying a grenade, flat on a ledge, and working on something below. */
+const CARRY_TURN = Quaternion.RotationYawPitchRoll(-0.3, -1.3, -0.2);
+const turned = (palm: readonly [number, number, number], fingers: readonly [number, number, number]): Quaternion => {
+  const a = palmAt([0, 0, 0], palm, fingers);
+  return Quaternion.RotationYawPitchRoll(a.ry, a.rx, a.rz);
+};
+const LEDGE_TURN = turned([0.1, -1, 0.2], [0.3, 0.2, 1]);
+const WORK_TURN = turned([0.3, -1, 0.3], [0.5, -0.1, 1]);
+/** Mark of a bolt action's reload by which the new magazine is home. */
+const BOLT_MAG = 0.7;
 /** Left wrist at the magazine pouch, below the view (camera space). */
 const POUCH = pose(-0.17, -0.5, 0.2, -0.35, 0.25, 0.9);
 const SPRINT_LONG = pose(-0.03, -0.035, -0.06, 0.42, -0.85, 0.5);
 const SPRINT_HAND = pose(-0.03, -0.07, -0.1, 0.95, -0.25, 0.1);
+
+/** Where the weapon goes when it is put away and where it comes from (offsets from the hold). */
+const STOW_LONG = pose(0.05, -0.27, -0.1, 0.75, -0.4, 0.6);
+const STOW_HAND = pose(0.07, -0.26, -0.2, 1.2, 0.1, 0.12);
+const DRAW_LONG = pose(-0.03, -0.27, -0.12, 0.75, -0.6, 0.4);
+const DRAW_HAND = pose(0.08, -0.27, -0.22, 1.15, 0.12, -0.1);
+/** A weapon that was not in the hands is home by this share of the draw; the rest is to chamber it. */
+const FRESH_HOME = 0.62;
+/** Left hand while it holds nothing: down, out of the view. */
+const HAND_AWAY = new Vector3(-0.22, -0.52, 0.2);
 
 /** Viewmodel FOV (deg) at full ADS, whatever the player's viewmodel FOV is: sights are designed for it. */
 const ADS_VM_FOV = 68;
@@ -182,6 +218,11 @@ interface Slot {
   w: WeaponMesh;
   /** Reticle sprite of the mounted optic. */
   ret: Mesh | null;
+}
+
+/** 0..1 that goes a little past the mark and settles on it. */
+function settle(t: number): number {
+  return t <= 0 ? 0 : t < 0.7 ? 1.06 * easeOutQuad(smoothstep(0, 0.7, t)) : 1 + 0.06 * (1 - smoothstep(0.7, 1, t));
 }
 
 function specKey(s: ViewModelWeapon): string {
@@ -202,6 +243,31 @@ export class ViewModel {
   private grenade: Mesh | null = null;
   private held: HeldGrenade | null = null;
   private slots: [Slot | null, Slot | null] = [null, null];
+  /** Weapon that was taken away (Gun Game) and is still in the hands while it is put down. */
+  private outgoing: Slot | null = null;
+  private chamberPrev = 0;
+  private workW = 0;
+  /** One of each kind, kept: making one compiles shaders and draws its screen. */
+  private readonly devices = new Map<DeviceKind, HeldDevice>();
+  private device: HeldDevice | null = null;
+  private deviceOn = false;
+  private readonly deviceTurn = new Quaternion();
+  private deviceOf(kind: DeviceKind): HeldDevice | null {
+    let d = this.devices.get(kind) ?? null;
+    if (!d) {
+      d = HeldDevice.create(this.assets, this.scene, this.rig.node('handL'), VIEWMODEL_LAYER, kind);
+      if (d) this.devices.set(kind, d);
+    }
+    return d;
+  }
+
+  /** Makes ahead what this player can bring out, so that the first use costs nothing. */
+  prepareDevices(kinds: Iterable<DeviceKind>): void {
+    for (const k of kinds) this.deviceOf(k);
+  }
+
+  /** How far the eyes go down to what the left hand holds (rad). */
+  gaze = 0;
   private shown: 0 | 1 = 0;
   private hipPivot = new Vector3();
   private hipRot = new Vector3();
@@ -467,8 +533,20 @@ export class ViewModel {
 
   // ================================================================ weapons
 
-  /** Sets the primary/secondary weapons (rebuilds only what changed; camo-only changes are cheap). */
-  setWeapons(primary: ViewModelWeapon | null, secondary: ViewModelWeapon | null): void {
+  /**
+   * Sets the primary/secondary weapons (rebuilds only what changed; camo-only changes are cheap). `keepShown`: the
+   * weapon in the hands stays until the switch in progress has put it down.
+   */
+  setWeapons(primary: ViewModelWeapon | null, secondary: ViewModelWeapon | null, keepShown = false): void {
+    const inHands = this.slots[this.shown];
+    if (!keepShown) this.dropOutgoing();
+    else if (!this.outgoing && inHands) {
+      const next = [primary, secondary][this.shown];
+      if (!next || specKey(next) !== inHands.key) {
+        this.outgoing = inHands;
+        this.slots[this.shown] = null;
+      }
+    }
     const specs = [primary, secondary] as const;
     for (const i of [0, 1] as const) {
       const spec = specs[i];
@@ -493,20 +571,29 @@ export class ViewModel {
         const now = this.slots[i];
         if (!ok || this.disposed || now?.w !== w) return;
         now.key = ''; // same weapon: build it again with its model
-        this.setWeapons(this.slots[0]?.spec ?? null, this.slots[1]?.spec ?? null);
+        this.setWeapons(this.slots[0]?.spec ?? null, this.slots[1]?.spec ?? null, this.outgoing !== null);
       });
     }
     this.showSlot(this.shown, true);
   }
 
+  private dropOutgoing(): void {
+    this.outgoing?.w.dispose();
+    this.outgoing = null;
+  }
+
   /** Active (shown) weapon mesh. */
   get weapon(): WeaponMesh | null {
-    return this.slots[this.shown]?.w ?? null;
+    return this.outgoing?.w ?? this.slots[this.shown]?.w ?? null;
   }
 
   private showSlot(i: 0 | 1, force = false): void {
     if (!force && i === this.shown && this.slots[i]?.w.root.isEnabled()) return;
     this.shown = i;
+    if (this.outgoing) {
+      for (const s of this.slots) s?.w.setEnabled(false);
+      return;
+    }
     for (const j of [0, 1] as const) {
       const s = this.slots[j];
       if (!s) continue;
@@ -633,6 +720,45 @@ export class ViewModel {
     outDir.normalize();
   }
 
+  /** Adds an offset whose travel and turn have their own weights. */
+  private addMove(o: Pose, p: Pose, at: number, turn: number): void {
+    o.x += p.x * at;
+    o.y += p.y * at;
+    o.z += p.z * at;
+    o.rx += p.rx * turn;
+    o.ry += p.ry * turn;
+    o.rz += p.rz * turn;
+  }
+
+  /** Chambers the weapon: `c` 0..1. Leaves in `act` the hand that does it and returns how far back the action is. */
+  private chamber(p: Pose, w: WeaponMesh, c: number): number {
+    const prev = this.chamberPrev;
+    this.chamberPrev = c;
+    if (c <= 0 || c >= 1) return 0;
+    const clip = this.clips?.Reload_Empty;
+    if (clip && this.isMagRifle(w) && w.actionKind !== 'side') {
+      // the end of the empty reload: a slap on the magazine that lets the bolt go home
+      const bolt = clip.cues.find((q) => q.cue === 'bolt')?.at ?? 0.8;
+      const from = bolt - 0.13;
+      const at = (x: number): number => (x < 0.6 ? lerp(from, bolt, x / 0.6) : lerp(bolt, 1, (x - 0.6) / 0.4));
+      const f = sampleFp(clip, at(c), this.fp);
+      const k = smoothstep(0, 0.35, c);
+      for (let i = 0; i < FP.N; i++) this.act[i]! += f[i]! * k;
+      if (prev < 0.6 && c >= 0.6) this.onReloadCue?.('bolt');
+      return 0;
+    }
+    if (prev < 0.36 && c >= 0.36) this.onReloadCue?.('pull');
+    if (prev < 0.64 && c >= 0.64) this.onReloadCue?.('bolt');
+    const k = window01(c, 0, 0.3, 0.72, 1);
+    const back = smoothstep(0.34, 0.54, c) * (1 - smoothstep(0.62, 0.67, c));
+    addPose(p, w.isHandgun ? pose(-0.02, 0.012, -0.05, -0.1, 0.16, 0.3) : pose(-0.012, 0.01, -0.015, -0.07, 0.07, 0.26), k);
+    addPose(p, pose(0, 0.004, -0.012, -0.03, 0, 0.03), back);
+    addPose(p, pose(0, -0.003, 0.014, 0.03, 0, -0.02), window01(c, 0.62, 0.68, 0.7, 0.86)); // it goes home
+    if (w.actionKind === 'cover' || w.actionKind === 'cylinder') return 0;
+    if (w.actionKind !== 'pump') this.act[FP.hand + 3] = window01(c, 0.02, 0.3, 0.6, 0.9);
+    return back;
+  }
+
   /** Horizontal FOV (deg, same convention as gfx.fov) of the viewmodel camera. */
   setFov(deg: number): void {
     this.fovDeg = clamp(deg, 40, 110);
@@ -675,17 +801,14 @@ export class ViewModel {
     const rm = s.reduceMotion ? 0.45 : 1;
 
     // ---------------------------------------------------------- slot / switch / visibility
-    let lower = 0;
-    if (s.switchT !== null && s.switchT !== undefined) {
-      const st = clamp01(s.switchT);
-      if (st < 0.5) {
-        lower = smoothstep(0, 0.5, st);
-      } else {
-        if (this.shown !== s.activeSlot && this.slots[s.activeSlot]) this.showSlot(s.activeSlot);
-        lower = 1 - smoothstep(0.5, 1, st);
-      }
-    } else if (this.shown !== s.activeSlot && this.slots[s.activeSlot]) {
-      this.showSlot(s.activeSlot);
+    let stowT = -1; // putting the weapon away
+    let drawT = -1; // taking the other one out
+    if (s.switchT !== null && s.switchT !== undefined && s.switchT < 0.5) stowT = clamp01(s.switchT * 2);
+    else {
+      if (s.switchT !== null && s.switchT !== undefined) drawT = clamp01(s.switchT * 2 - 1);
+      const swap = this.outgoing !== null;
+      if (swap) this.dropOutgoing();
+      if ((swap || this.shown !== s.activeSlot) && this.slots[s.activeSlot]) this.showSlot(s.activeSlot, swap);
     }
     const w = this.weapon;
     // scope overlay: hide the viewmodel at full ADS with a precision scope
@@ -734,7 +857,7 @@ export class ViewModel {
     if (s.crouched !== this.wasCrouched) this.landY.impulse((s.crouched ? -0.45 : 0.3) * rm);
     this.wasCrouched = s.crouched;
     const switching = s.switchT !== null && s.switchT !== undefined;
-    if (this.wasSwitching && !switching) this.landY.impulse(-0.35 * rm);
+    if (this.wasSwitching && !switching) this.landY.impulse(-0.22 * rm);
     this.wasSwitching = switching;
     this.palm.fill(0);
     if (s.landed && s.landed > 1.2) this.landY.impulse(-clamp(s.landed, 0, 12) * 0.09 * rm);
@@ -884,8 +1007,19 @@ export class ViewModel {
     act.fill(0);
     if (clip) {
       const t = clamp01((reloading ? s.reloadT : s.inspectT) as number);
-      sampleFp(clip, t, act);
-      if (this.isMagRifle(w)) {
+      const bolted = reloading && w.actionKind === 'bolt';
+      // a bolt action changes the magazine like the rest, a little faster at the end, and the right hand works the bolt
+      sampleFp(clip, bolted && s.reloadEmpty && t > BOLT_MAG ? BOLT_MAG + (1 - BOLT_MAG) * clamp01((t - BOLT_MAG) / (0.82 - BOLT_MAG)) : t, act);
+      if (bolted) {
+        if (s.reloadEmpty) {
+          actRW = window01(t, 0.78, 0.83, 0.93, 0.98);
+          const c = clamp01((t - 0.82) / 0.13);
+          actionT = c < 0.5 ? smoothstep(0, 0.45, c) : 1 - smoothstep(0.55, 1, c);
+          act[FP.gun + 5]! -= 0.12 * window01(t, 0.76, 0.83, 0.92, 0.99);
+          act[FP.gun + 3]! -= 0.05 * window01(t, 0.76, 0.83, 0.92, 0.99);
+        }
+        act.fill(0, FP.parts);
+      } else if (this.isMagRifle(w)) {
         if (w.actionKind === 'side') {
           // no bolt release: the hand that would press it pulls the charging handle and lets it fly at the same mark
           const mark = clip.cues.find((q) => q.cue === 'bolt')?.at ?? 2;
@@ -932,6 +1066,16 @@ export class ViewModel {
       const k = 1 - smoothstep(0, 1, this.leftT);
       for (let i = 0; i < FP.parts; i++) act[i]! += this.left[i]! * k;
     }
+    // the first time in the hands: it is chambered as soon as it is up
+    if (drawT >= 0 && s.switchFresh && !clip) {
+      const pull = this.chamber(p, w, clamp01((drawT - FRESH_HOME + 0.1) / (1.08 - FRESH_HOME)));
+      if (w.actionKind === 'bolt') {
+        actRW = act[FP.hand + 3]!;
+        act[FP.hand + 3] = 0;
+      }
+      actionT = Math.max(actionT, pull);
+      if (this.isMagRifle(w)) boltT = Math.max(boltT, act[FP.parts]!);
+    } else this.chamberPrev = 0;
     this.addGun(p, act, looking ? notAds : 1);
     this.addPalm(act, 1);
     // left hand at the magazine / the pouch / the bolt release / the action
@@ -974,7 +1118,10 @@ export class ViewModel {
     }
     // grenade throw (left arm), weapon lowered to the right
     let throwPos: Vector3 | null = null;
+    let inView = false; // `throwPos` is a place in the view, wherever the shoulders go
     let throwTurn = 0;
+    let bend = 0; // of the wrist, towards the palm
+    let handTurn = CARRY_TURN;
     if (s.throwT !== null && s.throwT !== undefined) {
       const g = clamp01(s.throwT);
       freeL = window01(g, 0.0, 0.12, 0.8, 0.95);
@@ -996,14 +1143,73 @@ export class ViewModel {
           this.held = next;
         }
       }
-      this.held?.pose(g, THROW_SEC);
+      this.held?.pose(g, s.throwSec ?? THROW_SEC);
       this.grenade?.setEnabled(!this.held && g > 0.06 && g < 0.42);
     } else {
       if (this.held?.visible) this.held.setEnabled(false);
       if (this.grenade?.isEnabled()) this.grenade.setEnabled(false);
     }
-    // switch lowering
-    if (lower > 0) addPose(p, pose(0.02, -0.32, -0.05, 0.9, -0.2, 0.3), easeInOutCubic(lower));
+    // putting a weapon away: it lifts a little first, and the left hand is the first to leave
+    if (stowT >= 0) {
+      const at = smoothstep(0.1, 1.15, stowT);
+      const turn = smoothstep(0.02, 0.95, stowT);
+      const to = w.isHandgun ? STOW_HAND : STOW_LONG;
+      addPose(p, pose(-0.004, 0.018, -0.012, -0.09, 0, -0.07), window01(stowT, 0, 0.2, 0.2, 0.5));
+      this.addMove(p, to, at, turn);
+      freeL = smoothstep(0.3, 0.72, stowT);
+      throwPos = HAND_AWAY;
+    } else if (drawT >= 0) {
+      // taking it out: the travel arrives before the turn, both go a little past the mark, and the left hand meets it
+      const r = clamp01(drawT / (s.switchFresh ? FRESH_HOME : 0.97));
+      const from = w.isHandgun ? DRAW_HAND : DRAW_LONG;
+      this.addMove(p, from, 1 - settle(r / 0.92), 1 - settle((r - 0.08) / 0.92));
+      freeL = 1 - smoothstep(0.42, 0.8, r);
+      throwPos = HAND_AWAY;
+    }
+    // climbing: the weapon is tucked away and the left hand finds the ledge and pushes
+    if (s.mantleT !== null && s.mantleT !== undefined && !throwPos) {
+      const m = clamp01(s.mantleT);
+      const k = window01(m, 0, 0.22, 0.68, 1);
+      addPose(p, pose(0.07, -0.13, -0.12, 0.25, 0.45, -0.55), k * notAds);
+      const reach = smoothstep(0, 0.28, m);
+      const push = smoothstep(0.3, 0.85, m);
+      freeL = window01(m, 0, 0.12, 0.8, 1);
+      inView = true;
+      throwPos = this.vC.set(-0.15 + 0.03 * push, lerp(lerp(-0.5, -0.1, reach), -0.42, push), lerp(0.34, 0.3, push));
+      bend = -0.5 * (1 - reach) + 0.35 * push; // fingers up on the way, then the wrist folds over the ledge
+      handTurn = LEDGE_TURN;
+    }
+    // planting / defusing: the weapon hangs from the right hand and the left one works in front
+    this.workW = damp(this.workW, s.working ? 1 : 0, s.working ? 7 : 10, dt);
+    if (this.workW > 0.01 && !throwPos) {
+      const k = this.workW;
+      addPose(p, pose(0.09, -0.2, -0.08, 0.7, 0.5, -0.5), k * notAds);
+      freeL = smoothstep(0.1, 0.9, k);
+      inView = true;
+      const tap = Math.max(0, Math.sin(this.t * 7.3)) ** 4;
+      throwPos = this.vC.set(-0.03 + 0.045 * sinNoise(this.t * 1.7, 5), -0.115 - 0.018 * tap, 0.38 + 0.03 * sinNoise(this.t * 1.3, 9));
+      bend = 0.12 * tap + 0.1 * sinNoise(this.t * 2.1, 2);
+      handTurn = WORK_TURN;
+    }
+
+    // a killstreak or an ability: the weapon hangs aside and the left hand brings out what it needs
+    this.gaze = 0;
+    if (s.deviceT !== null && s.deviceT !== undefined && s.deviceKind && !throwPos) {
+      const g = clamp01(s.deviceT);
+      const h = deviceHand(s.deviceKind, g);
+      addPose(p, h.gun, notAds);
+      freeL = h.free;
+      inView = true;
+      throwPos = this.vC.set(h.x, h.y, h.z);
+      handTurn = deviceHandTurn(h, this.deviceTurn);
+      if (!s.reduceMotion) this.gaze = h.look;
+      if (this.device?.kind !== s.deviceKind) {
+        this.device?.setEnabled(false);
+        this.device = this.deviceOf(s.deviceKind);
+      }
+      if (this.device?.kind === s.deviceKind) this.device.pose(g, s.deviceSec ?? 1.4, s.deviceVariant);
+    } else if (this.device?.visible || this.deviceOn) this.device?.setEnabled(false);
+    this.deviceOn = s.deviceT !== null && s.deviceT !== undefined;
 
     // recoil springs
     this.kickZ.step(dt, 0);
@@ -1047,8 +1253,9 @@ export class ViewModel {
     if (freeL > 0.001 && throwPos) {
       this.anchorInArms(null, leftBase, 0, this.mC);
       this.mC.decompose(this.sc, this.qA, this.vA);
-      Quaternion.RotationYawPitchRollToRef(-0.3, -1.3, -0.2, this.qB);
-      Quaternion.RotationYawPitchRollToRef(throwTurn, 0, 0, this.qC);
+      if (inView) throwPos.subtractInPlace(this.armsRoot.position);
+      this.qB.copyFrom(handTurn);
+      Quaternion.RotationYawPitchRollToRef(throwTurn, 0, bend, this.qC);
       this.qB.multiplyToRef(this.qC, this.qB);
       Vector3.LerpToRef(this.vA, throwPos, freeL, this.vB);
       Quaternion.SlerpToRef(this.qA, this.qB, freeL, this.qC);
@@ -1168,6 +1375,7 @@ export class ViewModel {
     const c = this.clips;
     if (!c) return null;
     const rifle = this.isMagRifle(w);
+    if (reloading && w.actionKind === 'bolt') return c.Reload_Tactical;
     if (reloading) return !rifle ? null : s.reloadEmpty ? c.Reload_Empty : c.Reload_Tactical;
     return !looking ? null : rifle && this.inspections % 2 === 0 ? c.Inspect_MagCheck : c.Inspect;
   }
@@ -1232,7 +1440,7 @@ export class ViewModel {
     }
     // box / curved / drum / pistol / belt magazines
     const handgun = w.isHandgun;
-    addPose(o, handgun ? pose(-0.12, 0.05, 0.02, -0.3, 0.25, 0.3) : pose(-0.13, 0.05, 0.06, -0.22, 0.24, 0.4), tilt);
+    addPose(o, handgun ? pose(-0.12, 0.05, 0.02, -0.3, 0.25, 0.3) : pose(-0.075, 0.07, 0.05, -0.2, -0.32, -0.3), tilt);
     const cover = kind === 'cover';
     if (cover) {
       // LMG: open the feed cover, swap the box, close it
@@ -1253,9 +1461,10 @@ export class ViewModel {
       mag[2] = -0.01 * o1;
       mag[3] = 0.25 * o1;
     } else {
-      mag[0] = -0.04 * o1;
-      mag[1] = -0.17 * o1;
-      mag[2] = 0.03 * o1;
+      // down to the pouch, out of sight, and back with the new one
+      mag[0] = -0.1 * o1;
+      mag[1] = -0.46 * o1;
+      mag[2] = -0.06 * o1;
       mag[3] = 0.45 * o1;
       mag[4] = -0.35 * o1;
     }
@@ -1286,6 +1495,7 @@ export class ViewModel {
     for (const m of this.armMeshes) m.dispose(false, false);
     this.grenade?.dispose(false, false);
     this.held?.dispose();
+    for (const d of this.devices.values()) d.dispose();
     this.rig.dispose();
     this.keyLight.dispose();
     this.rimLight.dispose();

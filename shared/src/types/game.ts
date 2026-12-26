@@ -55,6 +55,10 @@ export const PF = {
   DISCONNECTED: 1 << 20,
   /** Se le oye menos de lo normal (ventaja): solo mientras hace ruido cerca de quien recibe el snapshot. */
   QUIET: 1 << 21,
+  /** Usando un aparato con la mano izquierda (habilidad o racha): `BUSY` del arma en curso. */
+  DEVICE: 1 << 22,
+  /** Encarado a un mapa o radio para pedir una racha (va siempre con `DEVICE`). */
+  CALLING: 1 << 23,
 } as const;
 
 /** Estado público de un jugador tal y como lo ve otro cliente (tras gestión de interés). */
@@ -97,7 +101,8 @@ export interface SelfState {
   weapons: [string, string];
   /** Versión del loadout activo; cambia al reaparecer con otra clase. */
   loadoutVersion: number;
-  lethal: { id: EquipmentId; count: number };
+  /** `armed`: hay cargas remotas propias listas para detonar. */
+  lethal: { id: EquipmentId; count: number; armed: boolean };
   tactical: { id: EquipmentId; count: number };
   ability: { id: AbilityId | null; cooldownMs: number; activeMs: number; ready: boolean };
   /** Puntos de racha en la vida actual. */
@@ -246,6 +251,13 @@ export interface KillcamData {
 
 export type KillCause = string; // weaponId | EquipmentId | StreakId | 'melee' | 'fall' | 'bounds'
 
+export interface RadarContact {
+  x: number;
+  z: number;
+  /** Hacia dónde mira (solo el radar avanzado). */
+  yaw?: number;
+}
+
 export type GameEvent =
   | { e: 'spawn'; id: number; pos: Vec3; yaw: number; primary: WeaponLoadout; secondary: WeaponLoadout; protectedMs: number }
   | { e: 'shot'; id: number; weaponId: string; origin: Vec3; ends: Vec3[]; surfaces: Array<SurfaceType | 'player' | null>; suppressed: boolean }
@@ -265,6 +277,10 @@ export type GameEvent =
   | { e: 'score'; id: number; amount: number; reason: string }
   | { e: 'streak_ready'; slot: number; streak: StreakId }
   | { e: 'streak_used'; id: number; streak: StreakId; target?: Vec3 }
+  /** Saca el aparato para pedir una racha (se activa al pulsar, con `streak_used`). */
+  | { e: 'streak_cast'; id: number; streak: StreakId }
+  /** Barrido del radar del grupo: dónde estaba cada enemigo en ese instante. El siguiente llega a los `ms`. */
+  | { e: 'radar_ping'; streak: StreakId; ms: number; contacts: RadarContact[] }
   | { e: 'ability'; id: number; ability: AbilityId; pos: Vec3 }
   | { e: 'explosion'; pos: Vec3; kind: string; radius: number }
   | { e: 'effect'; kind: 'blind' | 'stun' | 'emp' | 'reveal' | 'heal' | 'resupply'; ms: number }

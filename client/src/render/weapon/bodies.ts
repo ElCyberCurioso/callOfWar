@@ -4,6 +4,7 @@
  */
 import type { AttachmentDef, AttachmentSlot, WeaponDef, WeaponModelSpec } from '@zf/shared/types/content';
 import { tr, under } from '../geo';
+import { gripHeight, magShapeOf, type Solid } from './magGrip';
 import type { WeaponGeo } from './wgeo';
 import type { WeaponLayer, ReticleKind } from './wmat';
 import { FIN } from './wsurf';
@@ -217,7 +218,7 @@ const RIGHT_GRIP_RX = -1.2;
 
 type V3 = readonly [number, number, number];
 /** Wrist anchor that puts the left palm on the point `at`, facing `palm`, with the fingers towards `fingers`. */
-function palmAt(at: V3, palm: V3, fingers: V3): Anchor {
+export function palmAt(at: V3, palm: V3, fingers: V3): Anchor {
   const l = Math.hypot(...palm);
   const p = palm.map((v) => v / l) as [number, number, number];
   const d = fingers[0] * p[0] + fingers[1] * p[1] + fingers[2] * p[2];
@@ -228,6 +229,19 @@ function palmAt(at: V3, palm: V3, fingers: V3): Anchor {
   const z = [-(p[1] * f[2] - p[2] * f[1]), -(p[2] * f[0] - p[0] * f[2]), -(p[0] * f[1] - p[1] * f[0])] as const;
   const w = (i: 0 | 1 | 2): number => at[i] - p[i] * 0.03 - f[i] * 0.062;
   return A(w(0), w(1), w(2), Math.asin(Math.max(-1, Math.min(1, -z[1]))), Math.atan2(z[0], z[2]), Math.atan2(p[1], -f[1]));
+}
+
+/** Left hand on the mounted magazine: around its lower half from the left, or under the floor plate of a pistol's. */
+function magHold(wg: WeaponGeo, baked: BakedParts | null, below: number, handgun: boolean): Anchor | null {
+  const at = wg.pivots.mag;
+  const solids = baked ? baked.magazine(['cargador', 'base_plus'].filter((g) => baked.used.has(g))) : [];
+  for (const b of wg.batches.values()) if (b.group === 'mag' && !b.geo.isEmpty()) solids.push({ positions: b.geo.pos, indices: b.geo.idx, at });
+  const mag = magShapeOf(solids);
+  if (!mag) return null;
+  if (handgun) return palmAt([0, mag.base, mag.baseZ], [0.12, 1, 0.22], [0.42, 0, 0.9]);
+  const y = mag.base + gripHeight(below - mag.base);
+  const cut = mag.cut(y);
+  return cut && palmAt([cut.left, y, (cut.back + cut.front) / 2 - 0.006], [1, 0.1, 0.12], [0, 0.3, 1]);
 }
 
 const RIGHT = -Math.PI / 2;
@@ -298,6 +312,8 @@ export interface BakedParts {
   readonly used: Set<string>;
   /** Accessories, and groups of the weapon that an accessory moves or lengthens. */
   readonly placed: PlacedPart[];
+  /** Magazine as it is mounted: `own` groups of the weapon and what the accessories put on it, in weapon space. */
+  magazine(own: readonly string[]): Solid[];
 }
 
 /** Place of the shared groups on the rifle they were modelled on. */
@@ -320,6 +336,17 @@ interface Parts {
   part: <T>(group: string, when: boolean, fn: () => T) => T;
   use: (group: string, when?: boolean) => boolean;
   put: (src: PartSource, group: string | undefined, at: PartPlace, when?: boolean) => boolean;
+}
+
+/** Cartridge in the fingers while a tube is loaded: out of sight the rest of the time (see `setMagOffset`). */
+function putShell(wg: WeaponGeo, at: { x: number; y: number; z: number }): void {
+  wg.inGroup('mag', () => {
+    const y = at.y + 0.004;
+    const z = at.z - 0.034;
+    const n = wg.detail ? 14 : 7;
+    wg.as(FIN.brass, () => wg.latheZ('metal', at.x, y, [z, 0.0112, z + 0.002, 0.0112, z + 0.003, 0.0101, z + 0.016, 0.0101], n, { cap0: true }));
+    wg.as(FIN.hull, () => wg.latheZ('metal', at.x, y, [z + 0.016, 0.0099, z + 0.06, 0.0099, z + 0.064, 0.0085, z + 0.0645, 0.002], n));
+  });
 }
 
 function partsOf(wg: WeaponGeo, baked: BakedParts | null): Parts {
@@ -990,7 +1017,6 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   wg.setPivot('mag', magPivot.x, magPivot.y, magPivot.z);
   let magShape = spec.magType;
   if (style === 'pump') magShape = 'tube';
-  let magHandY = 0;
   const bigFeed = magShape === 'belt' || magShape === 'drum';
   // the extended ones, and the larger boxes and drums, have their own model; two of a kind go clamped side by side
   const magMade = magShape !== 'tube' && (magMod === 'extended' || (magMod === 'plus' && bigFeed))
@@ -1011,19 +1037,14 @@ export function buildLongGun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
         wg.box('metal', bx + 0.012 * t, by, P.magZ - 0.008, 0.0125, 0.0112, 0.012);
       }
     });
-    magHandY = part(ownMag, wholeMag, () => buildMagazine(wg, 'belt', P.mag, magMod, magPivot.z, magPivot.y));
+    part(ownMag, wholeMag, () => buildMagazine(wg, 'belt', P.mag, magMod, magPivot.z, magPivot.y));
   } else if (magShape !== 'tube') {
-    magHandY = part(ownMag, wholeMag, () => buildMagazine(wg, magShape, P.mag, magMod, magPivot.z, magPivot.y));
+    part(ownMag, wholeMag, () => buildMagazine(wg, magShape, P.mag, magMod, magPivot.z, magPivot.y));
     use('base_plus', magMod === 'plus' && !magMade);
   }
-  const magHand =
-    magShape === 'drum'
-      ? A(-0.07, -0.07, 0.0, 0.2, -0.3, 1.4)
-      : magShape === 'belt'
-        ? A(-0.1, -0.05, -0.02, 0.1, -0.2, 1.5)
-        : magShape === 'tube'
-          ? A(-0.03, -0.05, -0.08, -0.6, -0.2, 1.5)
-          : A(-0.055, magHandY - 0.01, -0.035, -0.5, -0.3, 1.45);
+  // one shell of a tube is held from below, with the thumb behind it
+  if (magShape === 'tube') putShell(wg, magPivot);
+  const magHand = (magShape === 'tube' ? null : magHold(wg, baked, magPivotY, false)) ?? palmAt([-0.004, magPivotY - 0.012, magPivot.z - 0.03], [0.3, 1, 0], [0.3, 0, 1]);
 
   // ============================================================ sights / optic
   const opticDef = att.optic;
@@ -1464,7 +1485,8 @@ export function buildHandgun(wg: WeaponGeo, def: WeaponDef, att: AttachSet, bake
   // support hand cups the grip from the left/below
   const gripL = A(-0.04, gripTopY - 0.05, gripZ - 0.05, -0.9, 0.15, 0.95);
   const actionHand = revolver ? A(-0.06, -0.01, -0.02, -0.4, 0.4, 1.2) : palmAt([0, slideTop + 0.002, backZ + 0.028], [0.1, -1, 0], [0.92, 0, 0.38]);
-  const magHand = A(-0.04, magPivot.y - 0.02, magPivot.z - 0.04, -0.9, 0.1, 1.2);
+  // the speed loader is pushed from behind
+  const magHand = (revolver ? null : magHold(wg, baked, magPivot.y, true)) ?? palmAt([0, magPivot.y + 0.03, magPivot.z - 0.03], [0.1, 0.25, 1], [0.75, 0.65, 0]);
   return {
     isHandgun: true,
     muzzle: { x: 0, y: muzzleY, z: muzzleZ },

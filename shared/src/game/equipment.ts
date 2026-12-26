@@ -20,7 +20,14 @@ const PROJ_RADIUS = 0.08;
 const SAFETY_LIFETIME_MS = 30000;
 const PLACED_LIFETIME_MS = 180000;
 
-/** LETHAL / TACTICAL edge. Returns true if something happened. */
+/** Remote charges of `p` ready to be set off. */
+export function hasArmedCharge(g: Game, p: SimPlayer): boolean {
+  if (p.lo.lethal !== 'remote_charge') return false;
+  for (const e of g.entities.values()) if (e.owner === p.id && e.kind === 'remote_charge' && !e.dead && e.state === ES.ARMED) return true;
+  return false;
+}
+
+/** The hand lets go of the LETHAL / TACTICAL (or presses the detonator). Returns true if something happened. */
 export function useEquipment(g: Game, p: SimPlayer, slot: 'lethal' | 'tactical'): boolean {
   const id = slot === 'lethal' ? p.lo.lethal : p.lo.tactical;
   if (!id) return false;
@@ -62,8 +69,6 @@ export function useEquipment(g: Game, p: SimPlayer, slot: 'lethal' | 'tactical')
     radius: placed ? 0.3 : 0.15,
   });
   e.vel = e.proj ? e.proj.vel : e.vel;
-  p.throwingUntil = g.time + 400;
-  emit(g, { near: roundV(p.move.pos), radius: GAME_TUNING.actionSoundRadius, except: p.id }, { e: 'throw', id: p.id, equip: id });
   if (p.protectedUntil > g.time && def.type === 'lethal') p.protectedUntil = g.time;
   return true;
 }

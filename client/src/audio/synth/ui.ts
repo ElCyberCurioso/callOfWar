@@ -1,5 +1,6 @@
 /** Sonidos de interfaz: discretos, tonales, limpios. */
 import {
+  addEchoes,
   type F32,
   addClick,
   addNoise,
@@ -37,7 +38,8 @@ export type UiSound =
   | 'low_ammo'
   | 'heartbeat'
   | 'damage_taken'
-  | 'spawn';
+  | 'spawn'
+  | 'radar_ping';
 
 const N = {
   A3: 220, C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392, A4: 440, B4: 493.88, C5: 523.25, D5: 587.33,
@@ -188,6 +190,13 @@ export function synthUi(sr: number, id: UiSound, seed = 0): F32 {
       addTone(buf, sr, { start: 0, dur: 0.03, f0: 1700, gain: 0.4, decay: 0.008 });
       addClick(buf, sr, rng, 0.08, 0.6, 2000, 2);
       addTone(buf, sr, { start: 0.08, dur: 0.03, f0: 1500, gain: 0.3, decay: 0.008 });
+      break;
+    case 'radar_ping':
+      // pulso limpio y corto, con su cola
+      buf = alloc(sr, 0.9);
+      addTone(buf, sr, { start: 0, dur: 0.12, f0: 1480, f1: 1420, gain: 0.45, decay: 0.05, attack: 0.004 });
+      addPartials(buf, sr, 0.01, 1450, [1, 2.0], 0.16, 0.22, 0.7);
+      addEchoes(buf, sr, [[0.22, 0.25], [0.44, 0.1]]);
       break;
     case 'heartbeat':
       buf = alloc(sr, 0.9);

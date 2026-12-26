@@ -1,6 +1,7 @@
 import type { Vec3 } from '../types/math';
 import type { AttachmentDef, StatModKey, WeaponDef, WeaponStats } from '../types/content';
 import { Btn } from '../constants/index';
+import { DETONATE_MS, HANDS, releaseFrac, type HandsReady, type HandsUse } from './hands';
 import type { InputCmd } from './input';
 import type { Stance } from './movement';
 import { hash4, hashToUnit } from './rng';
@@ -32,6 +33,15 @@ export const WEAPON_TUNING = {
   spreadProneMult: 0.6,
   spreadAirMult: 1.8,
   maxSpreadDeg: 30,
+  /** Cambiar de arma: guardar la que se lleva (fracción de su `switchMs`) y sacar la otra (fracción del suyo). */
+  holsterFrac: 0.5,
+  drawFrac: 1.25,
+  /** Arma recién recibida (reaparecer, subir de nivel en Juego de armas): además se monta. */
+  chamberMs: 320,
+  /** Pausa tras la baja antes de soltar el arma, al subir de nivel en Juego de armas. */
+  swapBeatMs: 240,
+  /** Tecla pulsada con las manos ocupadas: se recuerda este tiempo. */
+  handsBufferMs: 450,
 } as const;
 
 const EPS_MS = 1e-6;
@@ -182,6 +192,17 @@ export interface WeaponRuntime {
   switchTotalMs: number;
   /** Ranura destino del cambio en curso. */
   switchTo: WeaponSlot;
+  /** `switchLeftMs` en el que la vieja ya está guardada y aparece la nueva. */
+  switchSwapMs: number;
+  /** El arma que sale es nueva en las manos: al sacarla se monta. */
+  switchFresh: boolean;
+  /** Qué hacen las manos además de sostener el arma (`HANDS`), y cuánto les queda. */
+  busy: number;
+  busyLeftMs: number;
+  busyTotalMs: number;
+  /** Última tecla pulsada con las manos ocupadas, y lo que falta para olvidarla. */
+  nextBtn: number;
+  nextBtnMs: number;
   /** Retardo sprint→disparo restante. */
   sprintRecoverMs: number;
   /** Disparos pendientes de la ráfaga en curso. */
@@ -221,6 +242,10 @@ export interface WeaponCtx {
   adsAllowed: boolean;
   /** Semilla por jugador para la dispersión. */
   seed: number;
+  /** Parado antes de la ronda: `canAct` es false, pero el arma se termina de sacar. */
+  frozen?: boolean;
+  /** Equipamiento y habilidad que se pueden usar. */
+  hands?: HandsReady;
 }
 
 export interface ShotEvent {
@@ -245,6 +270,10 @@ export interface WeaponEvents {
   inspectStart: boolean;
   inspectCancel: boolean;
   lowAmmo: boolean;
+  /** Empieza un gesto (`HANDS`; 0 = ninguno). */
+  handsStart: number;
+  /** El gesto llega a su efecto: la mano suelta el objeto o aprieta el botón (`HANDS`; 0 = ninguno). */
+  handsRelease: number;
 }
 
 export function createWeaponEvents(): WeaponEvents {
@@ -261,6 +290,8 @@ export function createWeaponEvents(): WeaponEvents {
     inspectStart: false,
     inspectCancel: false,
     lowAmmo: false,
+    handsStart: 0,
+    handsRelease: 0,
   };
 }
 
@@ -277,6 +308,8 @@ function resetWeaponEvents(ev: WeaponEvents): void {
   ev.inspectStart = false;
   ev.inspectCancel = false;
   ev.lowAmmo = false;
+  ev.handsStart = 0;
+  ev.handsRelease = 0;
 }
 
 export function createWeaponRuntime(primaryStats: WeaponStats, secondaryStats: WeaponStats): WeaponRuntime {
@@ -292,6 +325,13 @@ export function createWeaponRuntime(primaryStats: WeaponStats, secondaryStats: W
     switchLeftMs: 0,
     switchTotalMs: 0,
     switchTo: 0,
+    switchSwapMs: 0,
+    switchFresh: false,
+    busy: HANDS.NONE,
+    busyLeftMs: 0,
+    busyTotalMs: 0,
+    nextBtn: 0,
+    nextBtnMs: 0,
     sprintRecoverMs: 0,
     burstLeft: 0,
     burstCooldownMs: 0,
@@ -315,6 +355,47 @@ export function isSwitching(rt: WeaponRuntime): boolean {
   return rt.switchLeftMs > 0;
 }
 
+/** Ranura cuya arma se ve en las manos: la vieja hasta que está guardada, después la nueva. */
+export function heldSlot(rt: WeaponRuntime): WeaponSlot {
+  return rt.switchLeftMs > 0 && rt.switchLeftMs <= rt.switchSwapMs ? rt.switchTo : rt.active;
+}
+
+/**
+ * Saca un arma recién recibida: `from` es la que hay que guardar antes (null al reaparecer, con las manos vacías).
+ * Hasta que no está montada no dispara.
+ */
+export function drawFresh(rt: WeaponRuntime, stats: readonly [WeaponStats, WeaponStats], slot: WeaponSlot, from: WeaponStats | null, speedMult = 1): void {
+  const T = WEAPON_TUNING;
+  const k = 1 / Math.max(0.1, speedMult);
+  rt.active = slot;
+  rt.switchTo = slot;
+  rt.switchSwapMs = (stats[slot].switchMs * T.drawFrac + T.chamberMs) * k;
+  rt.switchTotalMs = rt.switchSwapMs + (from ? T.swapBeatMs + from.switchMs * T.holsterFrac * k : 0);
+  rt.switchLeftMs = rt.switchTotalMs;
+  rt.switchFresh = true;
+}
+
+/** ¿Pueden empezar otro gesto? */
+export function handsFree(rt: WeaponRuntime): boolean {
+  return rt.busyLeftMs <= 0 && rt.switchLeftMs <= 0 && rt.meleeLeftMs <= 0;
+}
+
+/** Empieza un gesto de `ms`; deja lo que se estuviera haciendo con el arma. */
+export function startHands(rt: WeaponRuntime, use: HandsUse, ms: number, ev: WeaponEvents | null = null): void {
+  if (rt.reloadLeftMs > 0) {
+    rt.reloadLeftMs = 0;
+    rt.reloadCommitted = false;
+    if (ev) ev.reloadCancel = true;
+  }
+  rt.inspectLeftMs = 0;
+  rt.burstLeft = 0;
+  rt.fireBufferMs = 0;
+  rt.busy = use;
+  rt.busyTotalMs = ms;
+  rt.busyLeftMs = ms;
+  if (ev) ev.handsStart = use;
+}
+
 /** Recarga máxima (ammo/reserve) p.ej. al recoger munición o reaparecer. */
 export function refillAmmo(rt: WeaponRuntime, stats: readonly [WeaponStats, WeaponStats]): void {
   rt.ammo[0] = stats[0].magSize;
@@ -322,6 +403,9 @@ export function refillAmmo(rt: WeaponRuntime, stats: readonly [WeaponStats, Weap
   rt.reserve[0] = stats[0].reserveAmmo;
   rt.reserve[1] = stats[1].reserveAmmo;
 }
+
+/** Acciones que necesitan las manos libres. */
+const HANDS_MASK = Btn.MELEE | Btn.SWITCH | Btn.SLOT1 | Btn.SLOT2 | Btn.LETHAL | Btn.TACTICAL | Btn.ABILITY;
 
 const INSPECT_CANCEL_MASK =
   Btn.FIRE | Btn.ADS | Btn.RELOAD | Btn.MELEE | Btn.SWITCH | Btn.SLOT1 | Btn.SLOT2 | Btn.LETHAL | Btn.TACTICAL | Btn.SPRINT;
@@ -332,6 +416,7 @@ function canStartReload(rt: WeaponRuntime, ctx: WeaponCtx, st: WeaponStats): boo
     ctx.canAct &&
     rt.switchLeftMs <= 0 &&
     rt.meleeLeftMs <= 0 &&
+    rt.busyLeftMs <= 0 &&
     rt.reloadLeftMs <= 0 &&
     rt.ammo[slot] < st.magSize &&
     (ctx.infiniteAmmo || rt.reserve[slot] > 0)
@@ -401,12 +486,23 @@ export function stepWeapon(
   resetWeaponEvents(ev);
   const T = WEAPON_TUNING;
   const btn = cmd.btn | 0;
-  const pressed = btn & ~(rt.prevBtn | 0);
+  let pressed = btn & ~(rt.prevBtn | 0);
   rt.prevBtn = btn;
   const dt = dtMs > 0 && Number.isFinite(dtMs) ? dtMs : 0;
   const canAct = ctx.canAct;
   const fireHeld = (btn & Btn.FIRE) !== 0;
   const firePressed = (pressed & Btn.FIRE) !== 0;
+
+  // ---- lo que se pulsa con las manos ocupadas se hace al quedar libres, si no ha pasado mucho
+  if ((pressed & HANDS_MASK) !== 0 && !handsFree(rt)) {
+    rt.nextBtn = pressed & HANDS_MASK;
+    rt.nextBtnMs = T.handsBufferMs;
+    pressed &= ~HANDS_MASK;
+  } else if (rt.nextBtn !== 0 && canAct && handsFree(rt)) {
+    pressed |= rt.nextBtn;
+    rt.nextBtn = 0;
+    rt.nextBtnMs = 0;
+  }
 
   if (ctx.sprinting) rt.sprintRecoverMs = ctx.stats[rt.active].sprintToFireMs;
 
@@ -419,7 +515,7 @@ export function stepWeapon(
   }
 
   // ---- cambio de arma
-  if (canAct && rt.switchLeftMs <= 0 && rt.meleeLeftMs <= 0) {
+  if (canAct && handsFree(rt)) {
     let target = -1;
     if ((pressed & Btn.SWITCH) !== 0) target = rt.active === 0 ? 1 : 0;
     if ((pressed & Btn.SLOT1) !== 0) target = rt.active !== 0 ? 0 : -1;
@@ -431,11 +527,24 @@ export function stepWeapon(
       rt.burstLeft = 0;
       rt.fireBufferMs = 0;
       rt.switchTo = to;
-      rt.switchTotalMs = ctx.stats[to].switchMs / Math.max(0.1, ctx.switchSpeedMult);
+      const k = 1 / Math.max(0.1, ctx.switchSpeedMult);
+      rt.switchSwapMs = ctx.stats[to].switchMs * T.drawFrac * k;
+      rt.switchTotalMs = rt.switchSwapMs + ctx.stats[rt.active].switchMs * T.holsterFrac * k;
+      rt.switchFresh = false;
       rt.switchLeftMs = rt.switchTotalMs;
       ev.switchStart = true;
     }
   }
+
+  // ---- equipamiento y habilidad
+  const hands = ctx.hands;
+  if (hands && canAct && (pressed & (Btn.LETHAL | Btn.TACTICAL | Btn.ABILITY)) !== 0 && handsFree(rt)) {
+    if ((pressed & Btn.LETHAL) !== 0 && hands.detonate) startHands(rt, HANDS.DETONATE, DETONATE_MS, ev);
+    else if ((pressed & Btn.LETHAL) !== 0 && hands.lethal > 0) startHands(rt, HANDS.LETHAL, hands.lethal, ev);
+    else if ((pressed & Btn.TACTICAL) !== 0 && hands.tactical > 0) startHands(rt, HANDS.TACTICAL, hands.tactical, ev);
+    else if ((pressed & Btn.ABILITY) !== 0 && hands.ability > 0) startHands(rt, HANDS.ABILITY, hands.ability, ev);
+  }
+  const busy = rt.busyLeftMs > 0;
 
   const slot = rt.active;
   const st = ctx.stats[slot];
@@ -443,7 +552,7 @@ export function stepWeapon(
   const switching = rt.switchLeftMs > 0;
 
   // ---- cuerpo a cuerpo
-  if ((pressed & Btn.MELEE) !== 0 && canAct && !switching && rt.meleeCooldownMs <= 0) {
+  if ((pressed & Btn.MELEE) !== 0 && canAct && !switching && !busy && rt.meleeCooldownMs <= 0) {
     cancelReload(rt, ev);
     rt.burstLeft = 0;
     rt.inspectLeftMs = 0;
@@ -457,14 +566,14 @@ export function stepWeapon(
 
   // ---- ADS
   const wantAds =
-    (btn & Btn.ADS) !== 0 && ctx.adsAllowed && canAct && !ctx.sprinting && !switching && rt.meleeLeftMs <= 0;
+    (btn & Btn.ADS) !== 0 && ctx.adsAllowed && canAct && !ctx.sprinting && !switching && !busy && rt.meleeLeftMs <= 0;
   if (wantAds) rt.adsT = Math.min(1, rt.adsT + dt / Math.max(1, st.adsMs));
   else rt.adsT = Math.max(0, rt.adsT - (dt * T.adsOutSpeedMult) / Math.max(1, st.adsMs));
 
   // ---- disparo
   if (!fireHeld) rt.triggerLatch = false;
   const interval = fireIntervalMs(st);
-  const blocked = !canAct || switching || rt.meleeLeftMs > 0 || ctx.sprinting || rt.sprintRecoverMs > 0;
+  const blocked = !canAct || switching || busy || rt.meleeLeftMs > 0 || ctx.sprinting || rt.sprintRecoverMs > 0;
   const mode = def.fireMode;
   const ammoBefore = rt.ammo[slot];
   let sustain = false;
@@ -544,6 +653,7 @@ export function stepWeapon(
     (pressed & Btn.INSPECT) !== 0 &&
     canAct &&
     !switching &&
+    !busy &&
     rt.reloadLeftMs <= 0 &&
     rt.meleeLeftMs <= 0 &&
     !ctx.sprinting &&
@@ -583,10 +693,28 @@ export function stepWeapon(
       }
     }
 
-    if (canAct && rt.switchLeftMs > 0) {
+    if (rt.nextBtnMs > 0) {
+      rt.nextBtnMs = Math.max(0, rt.nextBtnMs - dt);
+      if (rt.nextBtnMs <= 0) rt.nextBtn = 0;
+    }
+
+    if (canAct && rt.busyLeftMs > 0) {
+      const mark = rt.busyTotalMs * (1 - releaseFrac(rt.busy));
+      const was = rt.busyLeftMs;
+      rt.busyLeftMs = was - dt;
+      if (was > mark && rt.busyLeftMs <= mark) ev.handsRelease = rt.busy;
+      if (rt.busyLeftMs <= EPS_MS) {
+        rt.busyLeftMs = 0;
+        rt.busy = HANDS.NONE;
+        rt.triggerLatch = fireHeld;
+      }
+    }
+
+    if ((canAct || ctx.frozen === true) && rt.switchLeftMs > 0) {
       rt.switchLeftMs -= dt;
       if (rt.switchLeftMs <= EPS_MS) {
         rt.switchLeftMs = 0;
+        rt.switchFresh = false;
         rt.active = rt.switchTo;
         rt.fireCooldownMs = 0;
         rt.burstLeft = 0;

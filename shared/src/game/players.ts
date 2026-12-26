@@ -6,7 +6,8 @@ import type { SimPlayerInit } from '../types/game';
 import { PF } from '../types/game';
 import { createMoveState, eyeHeightForHull } from '../sim/movement';
 import { createInputCmd } from '../sim/input';
-import { createWeaponRuntime } from '../sim/weapon';
+import { HANDS } from '../sim/hands';
+import { createWeaponRuntime, drawFresh } from '../sim/weapon';
 import { PoseHistory } from '../sim/lagcomp';
 import { EQUIPMENT_BY_ID } from '../content/equipment';
 import { ABILITY_BY_ID } from '../content/abilities';
@@ -110,7 +111,7 @@ export function createSimPlayer(g: Game, init: SimPlayerInit): SimPlayer {
     joinedAt: g.time,
     rewindT: g.time,
     lastMeleeAt: -Infinity,
-    throwingUntil: 0,
+    cast: null,
     ammoRegenAcc: 0,
   };
   p.stats.classesUsed = [...p.classesUsed];
@@ -157,6 +158,8 @@ export function spawnPlayer(g: Game, p: SimPlayer, at?: { pos: { x: number; y: n
   p.move = createMoveState(choice.pos, choice.yaw);
   p.move.prevBtn = p.lastCmd.btn;
   p.weapon = createWeaponRuntime(p.lo.stats[0], p.lo.stats[1]);
+  drawFresh(p.weapon, p.lo.stats, 0, null, p.lo.perks.switchSpeedMult);
+  p.cast = null;
   p.weapon.prevBtn = p.lastCmd.btn;
   p.prevBtn = p.lastCmd.btn;
   p.alive = true;
@@ -291,7 +294,9 @@ export function publicFlags(g: Game, p: SimPlayer, viewerGroup: number | null, r
   if (w.inspectLeftMs > 0) f |= PF.INSPECT;
   if (p.interacting && p.interactMs > 0) f |= PF.INTERACTING;
   if (w.meleeLeftMs > 0) f |= PF.MELEE;
-  if (T < p.throwingUntil) f |= PF.THROWING;
+  if (w.busy === HANDS.LETHAL || w.busy === HANDS.TACTICAL) f |= PF.THROWING;
+  else if (w.busy === HANDS.STREAK) f |= PF.DEVICE | PF.CALLING;
+  else if (w.busy !== HANDS.NONE) f |= PF.DEVICE;
   if (p.carrier) f |= PF.CARRIER;
   if (!p.connected && !p.bot) f |= PF.DISCONNECTED;
   return f;

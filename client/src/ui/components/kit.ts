@@ -2,6 +2,7 @@
 import { h, clear, type Child } from '../dom';
 import { t } from '../../localization';
 import { services } from '../../core/services';
+import { icon } from '../icons';
 
 export function sfx(key: 'ui_click' | 'ui_hover' | 'ui_confirm' | 'ui_back' | 'ui_error' | 'ui_toggle' | 'ui_notification'): void { services.audio.play(key); }
 
@@ -18,14 +19,14 @@ export function toast(message: string, kind: ToastKind = 'info', ms = 3500): voi
 
 // ---------------- Modales
 export interface ModalHandle { el: HTMLElement; close(v?: unknown): void }
-export function modal(title: string, body: Child, actions: Array<{ label: string; kind?: 'primary' | 'danger' | 'ghost'; onClick?: (m: ModalHandle) => void | boolean }> = [], opts: { wide?: boolean; onClose?: () => void } = {}): ModalHandle {
+export function modal(title: string, body: Child, actions: Array<{ label: string; kind?: 'primary' | 'danger' | 'ghost'; onClick?: (m: ModalHandle) => void | boolean }> = [], opts: { wide?: boolean; onClose?: () => void; /** Se cierra al cambiar de pantalla. */ leave?: boolean } = {}): ModalHandle {
   const prevFocus = document.activeElement as HTMLElement | null;
   const root = document.getElementById('modal-root') ?? document.body;
   const box = h('div', { class: `modal${opts.wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
   const back = h('div', { class: 'modal-back' }, box);
   const handle: ModalHandle = {
     el: box,
-    close() { document.removeEventListener('keydown', onKey, true); back.remove(); prevFocus?.focus?.(); opts.onClose?.(); },
+    close() { document.removeEventListener('keydown', onKey, true); window.removeEventListener('hashchange', handle.close); back.remove(); prevFocus?.focus?.(); opts.onClose?.(); },
   };
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') { e.stopPropagation(); handle.close(); }
@@ -38,8 +39,9 @@ export function modal(title: string, body: Child, actions: Array<{ label: string
     }
   };
   document.addEventListener('keydown', onKey, true);
+  if (opts.leave) window.addEventListener('hashchange', handle.close);
   back.addEventListener('mousedown', (e) => { if (e.target === back) handle.close(); });
-  box.append(h('div', { class: 'modal-head' }, h('h2', null, title), h('button', { class: 'icon-btn', 'aria-label': t('common.close'), onclick: () => handle.close() }, '✕')));
+  box.append(h('div', { class: 'modal-head' }, h('h2', null, title), h('button', { class: 'icon-btn', 'aria-label': t('common.close'), onclick: () => handle.close() }, icon('close', 16))));
   box.append(h('div', { class: 'modal-body' }, body));
   if (actions.length) {
     box.append(h('div', { class: 'modal-actions' }, actions.map((a) => h('button', {

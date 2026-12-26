@@ -36,7 +36,7 @@ S.render.fps = FPS
 # ---------------------------------------------------------------- medidas del juego (client/src/render/viewmodel.ts, bodies.ts)
 GRIP_R = ((0.026, -0.054, -0.113), (-1.2, 0.04, 0.05))
 GRIP_L = ((-0.030, -0.0659, 0.2401), (-1.35, 0, 0))
-MAG_HAND = ((-0.055, -0.0986, -0.035), (-0.5, -0.3, 1.45))
+MAG_HAND = ((-0.0318, -0.1853, 0.0459), (-1.2732, -2.9314, 2.7980))   # la mitad baja del cargador, desde la izquierda (magHold en bodies.ts)
 RELEASE = ((-0.066, -0.092, -0.036), (-1.22, 0.10, 0.10))      # pulgar sobre el retén del cierre
 MAG_PIVOT = (0, -0.058, 0.074)
 MAG_BASE = (0, -0.163, 0.034)                                  # centro de la base, desde el alojamiento
@@ -187,7 +187,8 @@ PRESS = palm_at(RELEASE, (-0.026, 0.004, 0.040), (1, 0.12, 0), (0, 0.86, 0.50)) 
 
 
 def lower(k, wrist=0.0):
-    """Agarra el cargador `k` metros más abajo, para que se vea lo que lleva."""
+    """Baja la mano por el cargador hasta `k - 0,05` metros del agarre; `wrist` la gira."""
+    k -= 0.05
     return tuple(rot(MAG_HAND[1]).T @ np.array((0, -k, 0.22 * k))) + (wrist, 0, -wrist)
 
 

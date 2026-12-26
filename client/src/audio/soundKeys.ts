@@ -61,6 +61,7 @@ export const UI_KEYS = [
   'ui_round_lose',
   'ui_level_up',
   'ui_low_ammo',
+  'ui_radar_ping',
   'ui_heartbeat',
   'ui_damage_taken',
   'ui_spawn',

@@ -1,12 +1,12 @@
 /** Killcam, mejor jugada (con bots, sin conexión) y espectador que entra con la partida empezada (online). */
 import type { Locator, Page } from '@playwright/test';
-import { createRoomUi, expect, fillNameIfAsked, gameLayer, lockPointer, newPlayer, openMenu, startTraining, test, waitInGame } from './support/helpers';
+import { choose, createRoomUi, expect, fillNameIfAsked, gameLayer, lockPointer, newPlayer, openMenu, startTraining, test, waitInGame } from './support/helpers';
 
 /** Todos contra todos con bots expertos. El modo va antes que el límite: cambiarlo restaura sus reglas. */
 async function ffaWithExperts(page: Page, name: string, scoreLimit: number): Promise<Locator> {
   await openMenu(page, name);
   await page.goto('./#/training');
-  await page.locator('select').nth(1).selectOption({ value: 'ffa' });
+  await choose(page, 'Modo', 'ffa');
   await page.getByLabel('Límite de puntos').fill(String(scoreLimit));
   await page.getByLabel('Límite de puntos').blur();
   await startTraining(page, name, { bots: 9, difficulty: 'Experto' });

@@ -5,6 +5,7 @@
 import type { Vec3 } from '../types/math';
 import type { KillcamData, KillcamFrame } from '../types/game';
 import type { Stance } from '../sim/movement';
+import { heldSlot } from '../sim/weapon';
 import { GAME_TUNING } from './tuning';
 import type { Game, SimPlayer } from './state';
 import { dist3, roundV } from './util';
@@ -49,7 +50,7 @@ export function recordKillcamFrame(g: Game, flagsOf: (p: SimPlayer) => number): 
       pitch: m.pitch,
       stance: m.stance,
       flags: flagsOf(p),
-      weaponId: p.lo.weaponIds[p.weapon.active],
+      weaponId: p.lo.weaponIds[heldSlot(p.weapon)],
     });
   }
   kb.frames.push({ t: g.time, poses });

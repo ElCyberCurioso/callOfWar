@@ -2,7 +2,10 @@
 import { h, copyText, fmtTime } from '../dom';
 import { t } from '../../localization';
 import { offlineNotice, onServerKnown, onlineAvailable, type ScreenFactory } from '../app';
-import { badge, confirmDialog, emptyBlock, errorBlock, field, loadingBlock, numberInput, panel, select, textInput, toast, toggle } from '../components/kit';
+import { badge, confirmDialog, emptyBlock, errorBlock, field, loadingBlock, panel, slider, textInput, toast, toggle } from '../components/kit';
+import { choiceGrid, more, screenHead } from '../components/visual';
+import { bracketScheme, modeScheme } from '../components/schemes';
+import { icon } from '../icons';
 import { apiErrorText } from '../components/social';
 import { getProfile, getSocial, updateSocial } from '../../core/state';
 import { api } from '../../net/api';
@@ -14,6 +17,7 @@ import { NO_SHOW_MS, TOURNAMENT_MAX_PLAYERS, TOURNAMENT_MIN_PLAYERS, TOURNAMENT_
 import type { Tournament, TournamentMatch, TournamentSlot } from '@zf/shared/room/tournament';
 
 const REFRESH_MS = 5000;
+const rulesFold = (): HTMLElement => h('section', { class: 'panel' }, more(t('tour.limitsTitle'), false, null, h('p', { class: 'muted' }, t('tour.limits'))));
 const mapName = (id: string): string => DEFAULT_MAP_CATALOG.find((m) => m.id === id)?.name ?? id;
 
 const screen: ScreenFactory = ({ route, router }) => {
@@ -45,21 +49,22 @@ const screen: ScreenFactory = ({ route, router }) => {
     const st = { name: `${getProfile().name || 'ZF'} Cup`, modeId: TOURNAMENT_MODES[0] as ModeId, maxPlayers: 8, play: true };
     let join = '';
     const recent = getSocial().tournaments;
+    const pic = h('div', { class: 'tour-pic' }, bracketScheme(st.maxPlayers));
     return [
-      panel(t('tour.create'), me() ? h('div', { class: 'col', style: 'max-width:520px' },
+      panel(t('tour.create'), me() ? h('div', { class: 'tour-new' }, h('div', { class: 'col' },
         field(t('tour.name'), textInput(st.name, (v) => (st.name = v), { max: 32 })),
-        field(t('room.mode'), select<ModeId>(st.modeId, TOURNAMENT_MODES.map((m) => [m, MODE_BY_ID[m].name] as [ModeId, string]), (v) => (st.modeId = v))),
-        field(t('room.maxPlayers'), numberInput(st.maxPlayers, TOURNAMENT_MIN_PLAYERS, TOURNAMENT_MAX_PLAYERS, (v) => (st.maxPlayers = v))),
+        choiceGrid<ModeId>({ label: t('room.mode'), value: st.modeId, cls: 'modes', onChange: (v) => (st.modeId = v), options: TOURNAMENT_MODES.map((m) => ({ id: m, label: MODE_BY_ID[m].name, title: MODE_BY_ID[m].description, art: modeScheme(m) })) }),
+        field(t('room.maxPlayers'), slider(st.maxPlayers, TOURNAMENT_MIN_PLAYERS, TOURNAMENT_MAX_PLAYERS, 1, (v) => { st.maxPlayers = v; pic.replaceChildren(bracketScheme(v)); })),
         toggle(true, (v) => (st.play = v), t('tour.iPlay')),
         h('div', null, h('button', { class: 'btn primary', onclick: async () => {
           try { const r = await api.createTournament(me()!, { ...st, name: st.name.trim() }); router.navigate(`/tournament/${r.tournament.code}`); } catch (e) { toast(apiErrorText(e), 'error'); }
-        } }, t('tour.createBtn')))) : accountNotice()),
+        } }, t('tour.createBtn')))), pic) : h('div', { class: 'tour-new' }, accountNotice(), pic)),
       panel(t('tour.open'), h('div', { class: 'row' }, textInput('', (v) => (join = v), { max: 200, placeholder: t('tour.codePlaceholder') }), h('button', { class: 'btn', onclick: () => {
         const c = /tournament\/([A-Za-z0-9]{4,10})/.exec(join)?.[1] ?? join.trim();
         if (/^[A-Za-z0-9]{4,10}$/.test(c)) router.navigate(`/tournament/${c.toUpperCase()}`); else toast(t('play.invalidCode'), 'error');
       } }, t('tour.openBtn'))),
       recent.length ? h('div', { class: 'maplist' }, recent.map((x) => h('button', { class: 'chip', onclick: () => router.navigate(`/tournament/${x.code}`) }, `${x.name} · ${x.code}`))) : null),
-      panel(t('tour.limitsTitle'), h('p', { class: 'muted' }, t('tour.limits'))),
+      rulesFold(),
     ];
   };
 
@@ -74,7 +79,7 @@ const screen: ScreenFactory = ({ route, router }) => {
     const inside = !!id && (x.ownerId === id || x.players.some((p) => p.id === id));
     const waitMs = m.readyAt === null ? 0 : m.readyAt + NO_SHOW_MS - (Date.now() + skew);
     return h('div', { class: `tour-match st-${m.status}${mine ? ' mine' : ''}`, 'data-match': m.id },
-      m.slots.map((s, i) => h('div', { class: `slot${s.state === 'player' && s.id === m.winnerId ? ' win' : ''}${s.state === 'player' ? '' : ' muted'}` }, h('span', null, nameOf(s)), h('span', { class: 'mono' }, m.scores ? m.scores[i] : ''))),
+      m.slots.map((s, i) => h('div', { class: `slot${s.state === 'player' && s.id === m.winnerId ? ' win' : ''}${s.state === 'player' ? '' : ' muted'}` }, h('span', null, s.state === 'player' && s.id === m.winnerId ? icon('check', 13) : null, nameOf(s)), h('span', { class: 'mono' }, m.scores ? m.scores[i] : ''))),
       h('div', { class: 'muted' }, mapName(m.mapId), m.reason && m.reason !== 'played' ? ` · ${t(`tour.reason.${m.reason}`)}` : '', m.status === 'ready' && m.draws ? ` · ${t('tour.draws', { n: m.draws })}` : ''),
       m.status === 'ready' && x.status === 'running' ? h('div', { class: 'row' },
         inside ? h('button', { class: `btn small${mine ? ' primary' : ''}`, onclick: () => void enter(m) }, t(mine ? 'tour.playMatch' : 'room.watch')) : null,
@@ -102,7 +107,7 @@ const screen: ScreenFactory = ({ route, router }) => {
       panel(null,
         h('div', { class: 'row between' }, h('div', null, h('h2', null, x.name), h('div', { class: 'muted' }, `${MODE_BY_ID[x.modeId]?.name ?? x.modeId} · ${t('tour.by', { name: x.ownerName })} · `, badge(t(`tour.st.${x.status}`), x.status === 'running' ? 'green' : ''))),
           h('div', { class: 'row' }, h('span', { class: 'code-big' }, x.code), h('button', { class: 'btn', onclick: async () => toast(t((await copyText(tournamentUrl(x.code))) ? 'common.copied' : 'common.copyFailed')) }, t('tour.copyLink')))),
-        champion ? h('div', { class: 'winner-banner win' }, t('tour.champion', { name: champion.name })) : x.status === 'finished' ? h('p', null, t('tour.noChampion')) : null,
+        champion ? h('div', { class: 'winner-banner win' }, icon('crown', 44), ' ', t('tour.champion', { name: champion.name })) : x.status === 'finished' ? h('p', null, t('tour.noChampion')) : null,
         !a ? accountNotice() : h('div', { class: 'row' },
           x.status === 'open' && !mine ? action('join', 'primary', t('tour.join')) : null,
           x.status === 'open' && isOwner ? h('button', { class: 'btn primary', disabled: x.players.length < TOURNAMENT_MIN_PLAYERS, onclick: () => void run(() => api.tournamentAction(a, code, 'start')) }, t('tour.start')) : null,
@@ -110,13 +115,13 @@ const screen: ScreenFactory = ({ route, router }) => {
           isOwner && (x.status === 'open' || x.status === 'running') ? action('cancel', 'danger ghost', t('tour.cancel'), t('tour.cancelConfirm')) : null)),
       panel(t('tour.players', { n: x.players.length, max: x.maxPlayers }), x.players.length ? h('div', { class: 'maplist' }, x.players.map((p) => h('span', { class: `badge${p.out ? ' red' : p.id === a?.id ? ' green' : ''}` }, p.name + (p.out ? ` · ${t('tour.out')}` : '')))) : emptyBlock(t('tour.noPlayers'))),
       x.matches.length ? panel(t('tour.bracket'), h('div', { class: 'bracket' }, Array.from({ length: x.rounds }, (_, r) => h('div', { class: 'round' }, h('h4', null, r === x.rounds - 1 ? t('tour.final') : t('tour.round', { n: r + 1 })), x.matches.filter((m) => m.round === r).map((m) => matchCard(x, m)))))) : h('span'),
-      panel(t('tour.limitsTitle'), h('p', { class: 'muted' }, t('tour.limits'))));
+      rulesFold());
   };
 
   let timer: ReturnType<typeof setInterval> | null = null;
   const first = (): void => {
     if (!code && onlineAvailable()) host.replaceChildren(...index());
-    else if (!code || !isOnlineConfigured()) host.replaceChildren(offlineNotice() ?? '', panel(t('tour.limitsTitle'), h('p', { class: 'muted' }, t('tour.limits'))));
+    else if (!code || !isOnlineConfigured()) host.replaceChildren(offlineNotice() ?? '', h('div', { class: 'panel tour-pic lone' }, bracketScheme(8)), rulesFold());
   };
   first();
   const off = code ? null : onServerKnown(first);
@@ -127,7 +132,7 @@ const screen: ScreenFactory = ({ route, router }) => {
     timer = setInterval(() => { if (!document.hidden && current?.status !== 'finished' && current?.status !== 'cancelled') void load(); }, REFRESH_MS);
   }
   return {
-    el: h('div', null, h('div', { class: 'screen-head' }, h('button', { class: 'back', onclick: () => router.navigate(code ? '/tournament' : '/play') }, '← ' + t('common.back')), h('h1', null, t('tour.title')), code ? h('span', { class: 'sub mono' }, code) : null), host),
+    el: h('div', null, screenHead(t('tour.title'), () => router.navigate(code ? '/tournament' : '/play'), code ? { sub: h('span', { class: 'mono' }, code) } : {}), host),
     dispose() { off?.(); if (timer) clearInterval(timer); },
   };
 };

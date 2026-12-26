@@ -83,7 +83,7 @@ export function buildRegistry(): Map<SoundKey, SynthDef> {
     ['ui_obj_captured', 'obj_captured', 0.7], ['ui_obj_lost', 'obj_lost', 0.7], ['ui_obj_contested', 'obj_contested', 0.6],
     ['ui_round_win', 'round_win', 0.8], ['ui_round_lose', 'round_lose', 0.8], ['ui_level_up', 'level_up', 0.8],
     ['ui_low_ammo', 'low_ammo', 0.7], ['ui_heartbeat', 'heartbeat', 0.9], ['ui_damage_taken', 'damage_taken', 0.85],
-    ['ui_spawn', 'spawn', 0.6],
+    ['ui_spawn', 'spawn', 0.6], ['ui_radar_ping', 'radar_ping', 0.6],
   ];
   for (const [key, id, gain] of uiMap) {
     add(def({ key, group: 'ui', gain, generate: (sr, seed) => synthUi(sr, id, seed) }));

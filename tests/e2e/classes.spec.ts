@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 
 const slot = (p: Page, n: number) => p.locator('#screen button.card', { hasText: new RegExp(`^${n}\\. `) });
 const weaponCard = (p: Page, kind: string) => p.locator('#screen .card', { has: p.locator('.field-label', { hasText: kind }) });
-const lethal = (p: Page) => p.locator('#screen label.field', { hasText: 'Letal' }).locator('select');
+const lethal = (p: Page) => p.locator('#screen [data-slot="lethal"]');
 
 async function openEditor(page: Page): Promise<void> {
   await openMenu(page);
@@ -36,11 +36,20 @@ test.describe('editor de clases', () => {
     await openEditor(page);
     const name = page.locator('#screen .panel', { has: page.locator('.panel-title', { hasText: 'Nombre de la clase' }) }).locator('input');
     await name.fill('Exportada');
-    const options = await lethal(page).locator('option').evaluateAll((os) => os.map((o) => ({ v: (o as HTMLOptionElement).value, t: o.textContent ?? '' })));
-    const current = await lethal(page).inputValue();
-    const other = options.find((o) => o.v !== current && !o.t.includes('🔒'));
-    if (other) await lethal(page).selectOption(other.v);
-    const chosen = await lethal(page).inputValue();
+    let chosen = (await lethal(page).getAttribute('data-value')) ?? '';
+    expect(chosen).not.toBe('');
+    await lethal(page).click();
+    const picker = page.getByRole('dialog');
+    await expect(picker.locator(`[role="radio"][data-value="${chosen}"]`)).toHaveAttribute('aria-checked', 'true');
+    // Con el perfil recién creado puede haber una sola letal desbloqueada.
+    const other = picker.locator(`[role="radio"]:not(.locked):not([data-value="${chosen}"])`);
+    if (await other.count()) {
+      chosen = (await other.first().getAttribute('data-value')) ?? '';
+      await other.first().click();
+    }
+    await picker.getByRole('button', { name: 'Equipar' }).click();
+    await expect(picker).toHaveCount(0);
+    await expect(lethal(page)).toHaveAttribute('data-value', chosen);
 
     // se recarga antes de exportar: comprueba además que la clase guardada es la que se exporta
     await waitPersisted(page, /Exportada/);
@@ -56,7 +65,7 @@ test.describe('editor de clases', () => {
     await page.getByRole('dialog').getByRole('button', { name: 'Aceptar' }).click();
     await expect(page.locator('.toast', { hasText: 'Clase importada' })).toBeVisible();
     await expect(slot(page, 2)).toContainText('Exportada');
-    await expect(lethal(page)).toHaveValue(chosen);
+    await expect(lethal(page)).toHaveAttribute('data-value', chosen);
 
     await slot(page, 3).click();
     await page.getByRole('button', { name: 'Importar código' }).click();

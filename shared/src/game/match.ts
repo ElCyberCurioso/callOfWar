@@ -31,7 +31,7 @@ import { createKillcamBuffer, pruneShots, recordKillcamFrame } from './killcam';
 import { createSimPlayer, processRespawns, publicFlags, spawnPlayer, tickPlayers } from './players';
 import { stepPlayerInput } from './stepping';
 import { tickEntities, destroyEntity } from './entities';
-import { activateStreak, tickRadars } from './streaks';
+import { requestStreak, tickRadars } from './streaks';
 import { snapshotFor, snapshotSpectator } from './interest';
 import { BotBrain } from './bots/brain';
 import { getNavGraph } from './bots/nav';
@@ -230,7 +230,7 @@ export class MatchSim implements IMatchSim {
     if (!p || !a || typeof a !== 'object') return;
     switch (a.a) {
       case 'streak':
-        activateStreak(g, p, a.slot, a.target);
+        requestStreak(g, p, a.slot, a.target);
         break;
       case 'loadout':
         p.pendingLoadout = a.loadout;

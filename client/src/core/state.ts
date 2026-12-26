@@ -146,6 +146,13 @@ export function saveRangeRecord(r: RangeRecord): void {
   range = { ...range, [r.weaponId]: prev ? { ...r, bestScore: Math.max(prev.bestScore, r.bestScore), bestAccuracy: Math.max(prev.bestAccuracy, r.bestAccuracy), bestTtkMs: prev.bestTtkMs > 0 ? Math.min(prev.bestTtkMs, r.bestTtkMs || prev.bestTtkMs) : r.bestTtkMs, runs: prev.runs + 1 } : r };
   repos.saveRange(() => range);
 }
+/** Sustituye todos los récords (campo de tiro y pruebas): lo usa la cuenta local. */
+export function replaceRecords(r: Record<string, RangeRecord>, tests: RangeTestBook): void {
+  range = r;
+  rangeTests = tests;
+  repos.saveRange(() => range);
+  repos.saveRangeTests(() => rangeTests);
+}
 export const getRecent = (): RecentPlayer[] => recent;
 export function addRecent(p: RecentPlayer): void {
   recent = [p, ...recent.filter((x) => x.name !== p.name && (!p.profileId || x.profileId !== p.profileId))].slice(0, 50);

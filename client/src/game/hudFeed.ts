@@ -9,7 +9,8 @@ import { MODE_BY_ID } from '@zf/shared/content/modes';
 import { STREAK_BY_ID } from '@zf/shared/content/streaks';
 import { computeSpreadDeg } from '@zf/shared/sim/weapon';
 import type { AbilityId, EquipmentId, StreakId } from '@zf/shared/types/content';
-import type { HudFrame, HudStreakSlot, HudZone, MinimapMarker, MinimapObjective, MinimapPoint, Side } from '../ui/hud/hud';
+import type { HudFrame, HudStreakSlot, HudZone, MinimapMarker, MinimapObjective, MinimapPoint, RadarSweep, Side } from '../ui/hud/hud';
+import type { RadarContact } from '@zf/shared/types/game';
 import { getLanguage, t } from '../localization';
 import { codeLabel } from '../settings/model';
 import { weaponName } from '../weapons/weaponInfo';
@@ -67,6 +68,16 @@ export class HudFeed {
       spectator: null,
     };
   }
+
+  /** Barrido del radar propio: puntos fijos que el minimapa apaga hasta el siguiente. */
+  radarPing(contacts: readonly RadarContact[], ms: number, now: number): void {
+    const r = this.radar;
+    r.at = now;
+    r.ms = ms;
+    r.contacts = contacts;
+  }
+
+  private readonly radar: RadarSweep = { at: -Infinity, ms: 1, contacts: [] };
 
   private side(team: number): Side {
     const g = this.g;
@@ -214,6 +225,8 @@ export class HudFeed {
     const mm = f.minimap as NonNullable<HudFrame['minimap']>;
     const eye = g.viewFrom;
     mm.self.x = eye.x; mm.self.z = eye.z;
+    mm.sweep = now - this.radar.at < this.radar.ms ? this.radar : null;
+    mm.now = now;
     mm.jammed = !!self && (self.effects.jammed || self.effects.empMs > 0);
     let na = 0, ne = 0;
     for (const r of g.remotes.map.values()) {

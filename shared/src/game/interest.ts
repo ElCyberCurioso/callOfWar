@@ -8,7 +8,8 @@ import type { EntityState, PlayerPublic, SelfState, SnapshotData } from '../type
 import { PF } from '../types/game';
 import type { Vec3 } from '../types/math';
 import type { MoveState } from '../sim/movement';
-import type { WeaponRuntime } from '../sim/weapon';
+import { heldSlot, type WeaponRuntime } from '../sim/weapon';
+import { hasArmedCharge } from './equipment';
 import type { Game, SimEntity, SimPlayer } from './state';
 import { ES, groupOf } from './state';
 import { GAME_TUNING } from './tuning';
@@ -62,7 +63,7 @@ export function buildSelf(g: Game, p: SimPlayer): SelfState {
     weapon: copyWeapon(p.weapon),
     weapons: [lo.weaponIds[0], lo.weaponIds[1]],
     loadoutVersion: p.loadoutVersion,
-    lethal: { id: lo.lethal ?? lo.loadout.lethal, count: p.lethalCount },
+    lethal: { id: lo.lethal ?? lo.loadout.lethal, count: p.lethalCount, armed: hasArmedCharge(g, p) },
     tactical: { id: lo.tactical ?? lo.loadout.tactical, count: p.tacticalCount },
     ability: {
       id: lo.ability,
@@ -111,7 +112,7 @@ function playerPublic(g: Game, q: SimPlayer, flags: number, withHp: boolean): Pl
     pitch: Math.round(m.pitch * 10000) / 10000,
     stance: m.stance,
     flags,
-    weaponId: q.lo.weaponIds[q.weapon.active],
+    weaponId: q.lo.weaponIds[heldSlot(q.weapon)],
   };
   if (withHp) pp.hp = Math.ceil(q.hp);
   return pp;

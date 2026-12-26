@@ -28,6 +28,8 @@ import { weaponSeedFor, type PlayerStepInputs } from '@zf/shared/game/playerStep
 import { MAP_INFOS, loadMap } from '@zf/shared/maps/index';
 import { MAX_INPUTS_PER_MSG, type MarkerKind, type MatchEndMsg, type MatchStartMsg } from '@zf/shared/protocol/messages';
 import { CollisionWorld, type RayHit } from '@zf/shared/sim/collision';
+import { HeldDevice, type DeviceKind } from '../render/weapon/heldDevice';
+import { HANDS, abilityHandsMs, equipmentHandsMs } from '@zf/shared/sim/hands';
 import type { InputCmd } from '@zf/shared/sim/input';
 import { eyePos } from '@zf/shared/sim/movement';
 import type { EquipmentId } from '@zf/shared/types/content';
@@ -56,7 +58,7 @@ import { EntityVisuals, ZoneVisuals, type Relation } from '../render/entities';
 import { nextTurn, runInSlices } from '../core/slices';
 import { warmScene } from '../engine/warmScene';
 import { mapScans, mapVisualSteps, type MapVisual } from '../render/mapRenderer';
-import { THROW_RELEASE_SEC, ViewModel, type ViewModelInput } from '../render/viewmodel';
+import { ViewModel, type ViewModelInput } from '../render/viewmodel';
 import type { Settings } from '../settings/model';
 import { modal, toast } from '../ui/components/kit';
 import { enterGameUi, type GameUi } from '../ui/gameLayer';
@@ -69,6 +71,7 @@ import { isReplayable } from './replay/timeline';
 import { SpectatorController } from './spectator';
 import { Feedback, causeName } from './feedback';
 import { HudFeed } from './hudFeed';
+import { switchProgress } from './switchProgress';
 import { angleDelta, Interpolator } from './interpolation';
 import { MotionBlur } from './motionBlur';
 import { wheelKey } from './quickKeys';
@@ -191,7 +194,7 @@ export class GameScreen {
   private motionBlur: MotionBlur | null = null;
   private wheelOff: (() => void) | null = null;
   private wheelCancel: (() => void) | null = null;
-  private hudFeed!: HudFeed;
+  hudFeed!: HudFeed;
   private readonly unsubs: Array<() => void> = [];
   private readonly out: InputCmd[] = [];
   private outCount = 0;
@@ -238,7 +241,6 @@ export class GameScreen {
   private readonly tmpEye: Vec3 = { x: 0, y: 0, z: 0 };
   /** Punto de vista de este frame: ojos propios o cámara prestada (repetición, espectador). */
   readonly viewFrom: Vec3 = { x: 0, y: 0, z: 0 };
-  private readonly throwHand: Vec3 = { x: 0, y: 0, z: 0 };
   viewFromYaw = 0;
   private exitReason: ExitReason = 'leave';
   private exiting = false;
@@ -347,7 +349,7 @@ export class GameScreen {
       // las de los demás, con mapas pequeños; la que no llegue a tiempo se cambia cuando llegue
       this.assets.loadModels(this.rosterWeaponModels(), 6000, 'lo'),
       // granadas, dispositivos y apoyos: sin ellos se dibujan los de siempre
-      this.assets.loadModels(this.mode === 'range' ? ['equipo', 'rachas', 'dianas'] : ['equipo', 'rachas'], 8000, entityMaps(gfx)),
+      this.assets.loadModels(this.mode === 'range' ? ['equipo', 'rachas', 'manos', 'dianas'] : ['equipo', 'rachas', 'manos'], 8000, entityMaps(gfx)),
     ]);
     if (this.isDisposed()) return;
     // Por trozos: de una vez son más de 1,5 s sin responder.
@@ -591,6 +593,7 @@ export class GameScreen {
       inp.stunned = self.effects.stunMs > 0;
       inp.boosted = self.effects.boostMs > 0;
       inp.frozen = this.isFrozen(s);
+      this.updateHands(self);
       const wasReady = this.predictor.ready;
       this.predictor.reconcile(self, s.ack);
       if (!wasReady) {
@@ -668,10 +671,10 @@ export class GameScreen {
   }
 
   /** Devuelve el viewmodel a las armas propias tras mostrar las de otro jugador. */
-  restoreViewModel(): void {
+  restoreViewModel(keepShown = false): void {
     const lo = this.lo;
     if (!lo) return;
-    try { this.vm.setWeapons(visualWeapon(lo.weaponLoadouts[0]), visualWeapon(lo.weaponLoadouts[1])); } catch (e) { console.warn('[game] viewmodel', e); }
+    try { this.vm.setWeapons(visualWeapon(lo.weaponLoadouts[0]), visualWeapon(lo.weaponLoadouts[1]), keepShown); } catch (e) { console.warn('[game] viewmodel', e); }
   }
 
   /** Reconstruye el loadout de predicción cuando cambia la clase/armas efectivas. */
@@ -685,15 +688,43 @@ export class GameScreen {
     inp.stats = lo.stats;
     inp.defs = lo.defs;
     inp.perks = lo.perks;
-    this.applyLoadoutVisuals(lo);
+    // en Juego de armas la vieja sigue en las manos hasta que se guarda
+    this.applyLoadoutVisuals(lo, self.alive && self.weapon.switchFresh && self.weapon.switchLeftMs > self.weapon.switchSwapMs);
     this.prepareWeaponAudio();
   }
 
-  private applyLoadoutVisuals(lo: ResolvedLoadout): void {
+  /** Lo que las manos pueden usar ahora: la predicción cuenta el mismo gesto que el servidor. */
+  private updateHands(self: SelfState): void {
+    const h = (this.stepInputs.hands ??= { lethal: 0, tactical: 0, ability: 0, detonate: false });
+    h.lethal = self.lethal.count > 0 ? equipmentHandsMs(self.lethal.id) : 0;
+    h.tactical = self.tactical.count > 0 ? equipmentHandsMs(self.tactical.id) : 0;
+    h.ability = this.start.rules.abilities && self.ability.id && self.ability.ready ? abilityHandsMs(self.ability.id) : 0;
+    h.detonate = self.lethal.armed;
+  }
+
+  /** Colocando o desactivando el dispositivo. */
+  private workingOnBomb(): boolean {
+    const b = this.snap?.objective.bomb;
+    return !!b && (b.plantProgress > 0 || b.defuseProgress > 0) && (this.prevBtn & Btn.INTERACT) !== 0;
+  }
+
+  private applyLoadoutVisuals(lo: ResolvedLoadout, keepShown = false): void {
     this.camFx.recoil.scale = lo.perks.recoilMult;
     this.applyFlinchScale();
+    this.prepareDevices();
     this.camFx.recoil.reseed(this.start.seed ^ (this.you * 7919));
-    if (!this.replaying) this.restoreViewModel(); // la repetición lo hace al terminar
+    if (!this.replaying) this.restoreViewModel(keepShown); // la repetición lo hace al terminar
+  }
+
+  /** Lo que esta clase puede sacar con la mano izquierda, hecho antes de usarlo. */
+  private prepareDevices(): void {
+    const l = this.session.loadout;
+    const r = this.start.rules;
+    const kinds = new Set<DeviceKind>();
+    if (r.streaks) for (const s of l.streaks) if (s) kinds.add(HeldDevice.kindForStreak(s));
+    if (r.abilities && l.ability) kinds.add(HeldDevice.kindForAbility(l.ability));
+    if (l.lethal === 'remote_charge') kinds.add('detonador');
+    this.vm.prepareDevices(kinds);
   }
 
   // ----------------------------------------------------------------- vida / muerte (llamado por feedback)
@@ -993,12 +1024,6 @@ export class GameScreen {
         if (this.replay.playing) this.replay.skip();
         else if (self.respawnInMs === 0) this.requestRespawn();
       }
-    } else if (self && (pressed & (Btn.LETHAL | Btn.TACTICAL)) !== 0) {
-      const thrown = (pressed & Btn.LETHAL) !== 0 ? self.lethal : self.tactical;
-      if (thrown.count > 0 && !this.stepInputs.frozen) {
-        this.feedback.throwAt = now;
-        this.feedback.throwKind = thrown.id;
-      }
     }
     const slot = this.outCount < this.out.length ? this.outCount : this.out.length - 1;
     const cmd = this.out[slot] as InputCmd;
@@ -1086,7 +1111,7 @@ export class GameScreen {
     if (!taken) {
       const ry = Math.cos(this.viewYaw), rz = -Math.sin(this.viewYaw);
       cam.position.set(this.eye.x + ry * fxo.x, this.eye.y + fxo.y, this.eye.z + rz * fxo.x);
-      cam.rotation.set(-(this.viewPitch + fxo.pitch), this.viewYaw + fxo.yaw, fxo.roll);
+      cam.rotation.set(-(this.viewPitch + fxo.pitch) + (this.vm?.gaze ?? 0), this.viewYaw + fxo.yaw, fxo.roll);
       cam.fov = horizontalFovToVerticalRad(fxo.fovDeg);
     }
     // Desde dónde se ve y se oye: la cámara prestada o los ojos propios.
@@ -1103,13 +1128,6 @@ export class GameScreen {
     this.remotes.update(dtMs, this.interp, renderT, from, now);
     this.interp.prune(serverNow, 2000);
     if (this.snap) this.zones.update(this.snap.objective.zones, this.myTeam, dtMs);
-    const thrown = (now - this.feedback.throwAt) / 1000;
-    if (thrown >= 0 && thrown < THROW_RELEASE_SEC) {
-      // la mano suelta lo lanzado un poco por delante y por debajo de los ojos
-      const cp = Math.cos(this.viewPitch) * 0.6, h = this.throwHand;
-      h.x = this.eye.x + Math.sin(this.viewYaw) * cp; h.y = this.eye.y + Math.sin(this.viewPitch) * 0.6 - 0.1; h.z = this.eye.z + Math.cos(this.viewYaw) * cp;
-      this.entities.throwing(THROW_RELEASE_SEC - thrown, h);
-    }
     this.entities.update(dtMs);
     this.effects.update(dtMs);
     this.visual.update(dtMs, cam.position);
@@ -1131,12 +1149,25 @@ export class GameScreen {
     v.reloadT = w.reloadLeftMs > 0 ? 1 - w.reloadLeftMs / Math.max(1, w.reloadTotalMs) : null;
     v.reloadEmpty = w.reloadEmpty;
     v.dry = w.ammo[w.active] === 0;
-    v.switchT = w.switchLeftMs > 0 ? 1 - w.switchLeftMs / Math.max(1, w.switchTotalMs) : null;
+    v.switchT = switchProgress(w);
+    v.switchFresh = w.switchFresh;
     v.inspectT = w.inspectLeftMs > 0 ? Math.min(1, 1 - w.inspectLeftMs / this.feedback.inspectTotal) : null;
     v.meleeT = w.meleeLeftMs > 0 ? Math.min(1, 1 - w.meleeLeftMs / this.feedback.meleeTotal) : null;
-    const th = now - this.feedback.throwAt;
-    v.throwT = th >= 0 && th < 650 ? th / 650 : null;
+    const throwing = w.busyLeftMs > 0 && (w.busy === HANDS.LETHAL || w.busy === HANDS.TACTICAL);
+    v.throwT = throwing ? 1 - w.busyLeftMs / Math.max(1, w.busyTotalMs) : null;
+    v.throwSec = w.busyTotalMs / 1000;
     v.throwKind = this.feedback.throwKind;
+    const device = w.busyLeftMs > 0 && (w.busy === HANDS.ABILITY || w.busy === HANDS.STREAK || w.busy === HANDS.DETONATE);
+    v.deviceT = device ? 1 - w.busyLeftMs / Math.max(1, w.busyTotalMs) : null;
+    if (device) {
+      const ability = this.self?.ability.id;
+      const streak = this.feedback.castKind;
+      v.deviceSec = w.busyTotalMs / 1000;
+      v.deviceKind = w.busy === HANDS.DETONATE ? 'detonador' : w.busy === HANDS.ABILITY ? (ability ? HeldDevice.kindForAbility(ability) : undefined) : streak ? HeldDevice.kindForStreak(streak) : undefined;
+      v.deviceVariant = (w.busy === HANDS.ABILITY ? ability : streak) ?? undefined;
+    }
+    v.mantleT = move.mantleTime > 0 ? 1 - move.mantleTime / Math.max(0.01, move.mantleDuration) : null;
+    v.working = alive && this.workingOnBomb();
     v.lookDeltaYaw = this.lastLookYaw;
     v.lookDeltaPitch = this.lastLookPitch;
     v.reduceMotion = S.graphics.reduceMotion || S.accessibility.reduceCameraMotion;

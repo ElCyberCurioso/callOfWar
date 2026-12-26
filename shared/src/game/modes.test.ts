@@ -249,6 +249,24 @@ describe('modes', () => {
     expect(P(sim, 3).stats.objectives).toBe(1);
   });
 
+  it('gun game: the new weapon has to be drawn before it shoots', () => {
+    const sim = humanSim({ map: flatMap(), mode: 'gun', players: [{ id: 1, team: -1 }, { id: 2, team: -1 }] });
+    const p = place(sim, 1, { x: 0, y: 0, z: 0 }, 0);
+    place(sim, 2, { x: 20, y: 0, z: 20 }, 0);
+    setLevel(sim.g, p, 1);
+    const w = p.weapon;
+    expect(w.switchFresh).toBe(true);
+    // there is time to see the old one go before the new one comes up
+    expect(w.switchTotalMs - w.switchSwapMs).toBeGreaterThan(300);
+    const total = w.switchTotalMs;
+    sim.drainEvents();
+    drive(sim, { 1: { btn: Btn.FIRE } }, Math.floor((total / 1000) * 60) - 1);
+    expect(sim.drainEvents().some((x) => x.ev.e === 'shot')).toBe(false);
+    drive(sim, { 1: { btn: 0 } }, 4);
+    drive(sim, { 1: { btn: Btn.FIRE } }, 2);
+    expect(sim.drainEvents().some((x) => x.ev.e === 'shot')).toBe(true);
+  });
+
   it('gun game: progression, demotion and win with the last weapon', () => {
     const sim = humanSim({ map: flatMap(), mode: 'gun', players: [{ id: 1, team: -1 }, { id: 2, team: -1 }] });
     place(sim, 1, { x: 0, y: 0, z: 0 });

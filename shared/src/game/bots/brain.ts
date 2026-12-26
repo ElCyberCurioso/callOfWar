@@ -21,7 +21,7 @@ import { THROW_LOFT_RAD } from '../../sim/projectile';
 import type { Game, SimPlayer } from '../state';
 import { ES, groupOf, isEnemy } from '../state';
 import { losCached } from '../interest';
-import { activateStreak } from '../streaks';
+import { requestStreak } from '../streaks';
 import { playerEye, sightClear, yawTo, pitchTo, distXZ } from '../util';
 import type { BotObjective } from '../modes/types';
 import type { NavGraph } from './nav';
@@ -103,6 +103,8 @@ export class BotBrain {
   nextGrenadeAt = 0;
   nextAbilityAt = 0;
   nextStreakTry = 0;
+  /** Last radar sweep taken into account. */
+  private sweepSeen = 0;
   alertYaw = 0;
   alertUntil = 0;
   switchBack = false;
@@ -449,6 +451,18 @@ export class BotBrain {
       if (radarOk && (q.reveal.get(myGroup) ?? 0) > T) {
         m = m ?? this.memFor(q.id, false);
         m.pos = { x: q.move.pos.x, y: q.move.pos.y, z: q.move.pos.z };
+        m.lastRevealed = T;
+      }
+    }
+    // The last sweep of the team radar: where they were, not where they are.
+    const radar = radarOk ? g.radar.get(myGroup) : undefined;
+    if (radar && radar.sweep > this.sweepSeen && T - radar.sweep < 1000) {
+      this.sweepSeen = radar.sweep;
+      for (const c of radar.contacts) {
+        const known = this.mem.get(c.id);
+        if (known?.visible || !g.players.get(c.id)?.alive) continue;
+        const m = known ?? this.memFor(c.id, false);
+        m.pos = { x: c.pos.x, y: c.pos.y, z: c.pos.z };
         m.lastRevealed = T;
       }
     }
@@ -1009,6 +1023,7 @@ export class BotBrain {
     const T = g.time;
     if (!g.rules.streaks || T < this.nextStreakTry) return;
     this.nextStreakTry = T + 1500;
+    if (this.targetId !== null || p.cast) return; // it takes both hands
     for (let slot = 0; slot < 3; slot++) {
       const id = p.lo.streaks[slot];
       if (!id || !p.streakReady[slot]) continue;
@@ -1028,11 +1043,10 @@ export class BotBrain {
           }
         }
         if (!bestPos || distXZ(bestPos, p.move.pos) < (def.params.radius ?? 6) + 3) continue;
-        activateStreak(g, p, slot, { ...bestPos });
+        requestStreak(g, p, slot, { ...bestPos });
         return;
       }
-      if (def.activation === 'placed' && this.targetId !== null) continue;
-      activateStreak(g, p, slot);
+      requestStreak(g, p, slot);
       return;
     }
   }

@@ -12,6 +12,7 @@ import { probeGl } from './engine/glProbe';
 import { registerServiceWorker } from './core/serviceWorker';
 import { t } from './localization';
 import { getProfile } from './core/state';
+import { localToolsEnabled } from './ui/components/devEntry';
 
 const root = document.getElementById('ui-root');
 
@@ -49,12 +50,15 @@ async function boot(): Promise<void> {
     game: async () => (await import('./ui/screens/misc')).game,
     friends: async () => (await import('./ui/screens/friends')).default,
     tournament: async () => (await import('./ui/screens/tournament')).default,
+    devAccount: async () => (await import('./ui/screens/devAccount')).default,
     notfound: async () => (await import('./ui/screens/misc')).notfound,
   });
 
   buildShell(root);
   // Guard: no se puede estar en #/game sin partida activa.
   router.addGuard((to) => (to.name === 'game' && !document.body.classList.contains('in-game') ? '#/' : null));
+  // La cuenta local solo existe sirviendo desde este equipo.
+  router.addGuard((to) => (to.name === 'devAccount' && !localToolsEnabled() ? '#/' : null));
   router.onChange((r) => { void mountRoute(r); });
   router.start();
 

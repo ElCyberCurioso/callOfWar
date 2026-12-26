@@ -3,9 +3,9 @@ import type { StreakDef, StreakId } from '../types/content';
 export const STREAKS: StreakDef[] = [
   {
     id: 'recon_radar', name: 'Radar de reconocimiento',
-    description: 'Muestra en el minimapa a los enemigos en movimiento o que disparan sin silenciador.',
+    description: 'Cada pulso marca en el minimapa dónde está cada enemigo. El punto se apaga hasta el pulso siguiente.',
     cost: 300, durationMs: 25000, activation: 'instant',
-    params: { refreshMs: 4000, revealStationary: 0 },
+    params: { refreshMs: 2600 },
     counterable: false, icon: 'radar', unlockLevel: 1,
   },
   {
@@ -52,9 +52,9 @@ export const STREAKS: StreakDef[] = [
   },
   {
     id: 'advanced_radar', name: 'Radar avanzado',
-    description: 'Revela a todos los enemigos con su dirección de mirada, estén quietos o no.',
+    description: 'Pulsos el doble de rápidos, y cada punto indica hacia dónde mira el enemigo.',
     cost: 1250, durationMs: 30000, activation: 'instant',
-    params: { refreshMs: 1500, showFacing: 1, revealStationary: 1 },
+    params: { refreshMs: 1300, showFacing: 1 },
     counterable: false, icon: 'radar_adv', unlockLevel: 17,
   },
   {

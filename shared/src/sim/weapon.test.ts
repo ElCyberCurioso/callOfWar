@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { Btn, SIM_DT } from '../constants/index';
 import type { AttachmentDef, WeaponStats } from '../types/content';
+import { HANDS, THROW_RELEASE } from './hands';
 import { createInputCmd } from './input';
 import {
   computeSpreadDeg,
   createWeaponEvents,
   createWeaponRuntime,
+  drawFresh,
+  heldSlot,
   resolveWeaponStats,
   spreadDirection,
   stepWeapon,
+  WEAPON_TUNING,
 } from './weapon';
 import type { WeaponCtx, WeaponEvents, WeaponFireDef, WeaponRuntime } from './weapon';
 
@@ -259,19 +263,73 @@ describe('stepWeapon: reload / switch / misc', () => {
     expect(s.events[0]!.switchStart).toBe(true);
     expect(s.events[0]!.reloadCancel).toBe(true);
     expect(rt.switchTo).toBe(1);
-    const t = run(rt, ctx, 40, Btn.FIRE);
+    const total = 600 * WEAPON_TUNING.drawFrac + 500 * WEAPON_TUNING.holsterFrac; // guardar una y sacar la otra
+    const t = run(rt, ctx, 80, Btn.FIRE);
     const done = t.events.findIndex((e) => e.switchDone);
-    expect((done + 2) * DT_MS).toBeCloseTo(600, -1);
+    expect(Math.abs((done + 2) * DT_MS - total)).toBeLessThanOrEqual(DT_MS);
     expect(rt.active).toBe(1);
     expect(t.events.slice(0, done + 1).every((e) => e.shots.length === 0)).toBe(true);
     // SLOT1 vuelve a la primaria, el doble de rápido con switchSpeedMult 2.
     ctx.switchSpeedMult = 2;
     run(rt, ctx, 1, Btn.SLOT1);
-    expect(rt.switchTotalMs).toBe(250);
-    run(rt, ctx, 20, 0);
+    expect(rt.switchTotalMs).toBe((500 * WEAPON_TUNING.drawFrac + 600 * WEAPON_TUNING.holsterFrac) / 2);
+    run(rt, ctx, 40, 0);
     expect(rt.active).toBe(0);
     // SLOT1 estando ya en la primaria no hace nada.
     expect(run(rt, ctx, 1, Btn.SLOT1).events[0]!.switchStart).toBe(false);
+  });
+
+  it('un gesto con las manos ocupa el arma, cancela la recarga y suelta en su momento', () => {
+    const st = stats();
+    const rt = createWeaponRuntime(st, stats());
+    const ctx = ctxFor(st, { fireMode: 'auto' });
+    ctx.hands = { lethal: 650, tactical: 0, ability: 0, detonate: false };
+    rt.ammo[0] = 3;
+    run(rt, ctx, 4, Btn.RELOAD);
+    const t = run(rt, ctx, 60, (i) => (i === 0 ? Btn.LETHAL : Btn.FIRE));
+    expect(t.events[0]!.handsStart).toBe(HANDS.LETHAL);
+    expect(t.events[0]!.reloadCancel).toBe(true);
+    const rel = t.events.findIndex((e) => e.handsRelease !== 0);
+    expect(Math.abs((rel + 1) * DT_MS - 650 * THROW_RELEASE)).toBeLessThanOrEqual(DT_MS);
+    const shot = t.events.findIndex((e) => e.shots.length > 0);
+    expect(shot * DT_MS).toBeGreaterThan(650 - DT_MS / 2); // en automático, con el gatillo apretado, en cuanto acaba
+    // sin nada que lanzar, la tecla no hace nada
+    ctx.hands.lethal = 0;
+    expect(run(rt, ctx, 1, Btn.LETHAL).events[0]!.handsStart).toBe(0);
+  });
+
+  it('una tecla pulsada con las manos ocupadas se recuerda un momento', () => {
+    const st = stats({ switchMs: 200 });
+    const rt = createWeaponRuntime(st, stats());
+    const ctx = ctxFor(st, { fireMode: 'auto' });
+    ctx.hands = { lethal: 650, tactical: 650, ability: 0, detonate: false };
+    run(rt, ctx, 1, Btn.LETHAL);
+    run(rt, ctx, 5, Btn.SLOT2); // demasiado pronto: se olvida
+    run(rt, ctx, 45, 0);
+    expect([rt.busy, rt.switchLeftMs, rt.active]).toEqual([0, 0, 0]);
+    run(rt, ctx, 1, Btn.LETHAL);
+    run(rt, ctx, 25, 0);
+    run(rt, ctx, 1, Btn.SLOT2);
+    run(rt, ctx, 20, 0);
+    expect(rt.switchTo).toBe(1);
+    expect(rt.switchLeftMs).toBeGreaterThan(0);
+  });
+
+  it('un arma nueva se saca y se monta; parado antes de la ronda también', () => {
+    const st = stats();
+    const rt = createWeaponRuntime(st, stats());
+    const ctx = ctxFor(st, { fireMode: 'auto' });
+    drawFresh(rt, ctx.stats, 1, st);
+    expect(rt.switchTotalMs).toBeGreaterThan(rt.switchSwapMs);
+    expect(heldSlot(rt)).toBe(1);
+    drawFresh(rt, ctx.stats, 0, null);
+    expect(rt.switchTotalMs).toBe(rt.switchSwapMs);
+    ctx.canAct = false;
+    run(rt, ctx, 10, 0);
+    expect(rt.switchLeftMs).toBe(rt.switchTotalMs);
+    ctx.frozen = true;
+    run(rt, ctx, 90, 0);
+    expect([rt.switchLeftMs, rt.switchFresh]).toEqual([0, false]);
   });
 
   it('ADS progresses by adsMs and is blocked while sprinting', () => {

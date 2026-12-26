@@ -1,7 +1,11 @@
 import { h } from '../dom';
 import { t } from '../../localization';
 import type { ScreenFactory } from '../app';
-import { bar, tabs, badge } from '../components/kit';
+import { tabs, badge } from '../components/kit';
+import { artImg } from '../components/art';
+import { ring } from '../components/charts';
+import { screenHead } from '../components/visual';
+import { glyph, hasGlyph, icon } from '../icons';
 import { CHALLENGES } from '@zf/shared/content/index';
 import type { ChallengeDef } from '@zf/shared/content/types';
 import { getProfile } from '../../core/state';
@@ -28,14 +32,18 @@ const screen: ScreenFactory = ({ router }) => {
     list.sort((a, b) => Number(a.done) - Number(b.done) || b.prog / b.def.target - a.prog / a.def.target);
     host.replaceChildren(
       eventsPanel((body) => void createRoomAndGo(body, (p) => router.navigate(p))),
-      tabs([['daily', t('challenges.daily')], ['weekly', t('challenges.weekly')], ['permanent', t('challenges.permanent')]], tab, (id) => { tab = id; draw(); }),
-      resets ? h('p', { class: 'muted mono' }, resets) : null,
-      h('div', { class: 'grid cols-2' }, list.map(({ def, prog, done }) => h('div', { class: 'panel' },
-        h('div', { class: 'row between' }, h('b', null, def.name), done ? badge(t('challenges.done'), 'green') : badge(`+${fmtNum(def.rewardXp)} XP`, 'amber')),
-        h('p', { class: 'muted' }, def.description),
-        bar(prog / def.target, done ? 'good' : ''), h('div', { class: 'mono muted' }, `${fmtNum(prog)} / ${fmtNum(def.target)}`)))));
+      h('div', { class: 'row between ch-tabs' }, tabs([['daily', t('challenges.daily')], ['weekly', t('challenges.weekly')], ['permanent', t('challenges.permanent')]], tab, (id) => { tab = id; draw(); host.querySelector<HTMLElement>('.tabs .on')?.focus(); }),
+        h('span', { class: 'row muted' }, resets ? [icon('clock', 14), resets] : null, h('b', null, `${list.filter((x) => x.done).length}/${list.length}`))),
+      h('div', { class: 'ch-grid' }, list.map(({ def, prog, done }) => {
+        const f = Math.min(1, prog / def.target);
+        return h('article', { class: `panel ch-card${done ? ' done' : ''}`, 'aria-label': def.name },
+          ring(f, { value: done ? icon('check', 30) : def.weaponId ? `${Math.floor(f * 100)}%` : glyph(hasGlyph(def.metric) ? def.metric : 'medals', 40), size: 78, cls: done ? 'good' : '' }),
+          h('div', { class: 'col' }, h('b', null, def.name), h('span', { class: 'muted' }, def.description),
+            h('span', { class: 'row between' }, h('span', { class: 'mono' }, `${fmtNum(prog)} / ${fmtNum(def.target)}`), done ? badge(t('challenges.done'), 'green') : badge(`+${fmtNum(def.rewardXp)} XP`, 'amber'))),
+          def.weaponId ? artImg('weapons', def.weaponId, { class: 'ch-gun' }) : null);
+      })));
   };
   draw();
-  return { el: h('div', null, h('div', { class: 'screen-head' }, h('button', { class: 'back', onclick: () => router.navigate('/') }, '← ' + t('common.back')), h('h1', null, t('menu.challenges'))), host) };
+  return { el: h('div', null, screenHead(t('menu.challenges'), () => router.navigate('/')), host) };
 };
 export default screen;

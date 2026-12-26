@@ -6,7 +6,7 @@ import type { AssetManager, ModelMaps } from '../../engine/assets';
 import type { GlbDoc } from '../../engine/glb';
 import { useCheapMaterials, type GraphicsSettings } from '../../engine/graphicsSettings';
 
-export type EntityModelId = 'equipo' | 'rachas' | 'dianas';
+export type EntityModelId = 'equipo' | 'rachas' | 'dianas' | 'manos';
 
 /** Which maps these models use: the low preset saves memory. */
 export function entityMaps(gfx: GraphicsSettings): ModelMaps {

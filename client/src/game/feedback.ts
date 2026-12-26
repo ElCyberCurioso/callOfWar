@@ -13,6 +13,7 @@ import { QUICK_MESSAGES } from '@zf/shared/content/social';
 import { STREAK_BY_ID } from '@zf/shared/content/streaks';
 import { WEAPON_BY_ID } from '@zf/shared/content/weapons';
 import type { RayHit } from '@zf/shared/sim/collision';
+import { HANDS } from '@zf/shared/sim/hands';
 import { eyePos } from '@zf/shared/sim/movement';
 import type { AbilityId, EquipmentId, StreakId } from '@zf/shared/types/content';
 import type { GameEvent } from '@zf/shared/types/game';
@@ -88,9 +89,10 @@ export class Feedback {
   /** Inicio (performance.now) y duración de animaciones locales para el viewmodel. */
   inspectTotal = 1;
   meleeTotal = 1;
-  throwAt = -Infinity;
   /** Qué se lanza (id de equipo): la mano enseña ese objeto. */
   throwKind = '';
+  /** Racha que se está pidiendo. */
+  castKind: StreakId | null = null;
   landedSpeed = 0;
   /** Se ha plantado un pie propio desde el último fotograma (vaivén del arma y de la cabeza). */
   stepped = false;
@@ -169,6 +171,12 @@ export class Feedback {
     if (w.reloadCommit && !cued) this.play2D(lo?.defs[g.predictor.weapon.active].class === 'shotgun' ? 'reload_shell_insert' : 'reload_mag_in', 0.9);
     if (w.reloadDone && !cued && g.predictor.weapon.reloadEmpty) this.play2D('reload_chamber', 0.8);
     if (w.switchStart) this.play2D('weapon_switch', 0.7);
+    if (w.handsStart === HANDS.LETHAL || w.handsStart === HANDS.TACTICAL) {
+      const self = g.self;
+      this.throwKind = (w.handsStart === HANDS.LETHAL ? self?.lethal.id : self?.tactical.id) ?? '';
+      this.play2D('grenade_pin', 0.8);
+    } else if (w.handsStart) this.play2D('inspect_cloth', 0.6);
+    if (w.handsRelease === HANDS.DETONATE) this.play2D('ui_click', 0.6);
     if (w.dryFire) this.play2D('dry_fire', 0.8);
     if (w.meleeSwing) { this.meleeTotal = Math.max(1, g.predictor.weapon.meleeLeftMs); this.play2D('melee_swoosh', 0.9); }
     if (w.inspectStart) { this.inspectTotal = Math.max(1, g.predictor.weapon.inspectLeftMs); this.play2D('inspect_cloth', 0.6); }
@@ -357,6 +365,16 @@ export class Feedback {
         this.play2D('ui_streak_ready');
         break;
       }
+      case 'streak_cast': {
+        if (ev.id === you) { this.castKind = ev.streak; this.play2D('inspect_cloth', 0.7); break; }
+        const r = g.remotes.map.get(ev.id);
+        if (r?.shown) this.play3D('inspect_cloth', r.pose.pos, 'misc', 0.8);
+        break;
+      }
+      case 'radar_ping':
+        g.hudFeed.radarPing(ev.contacts, ev.ms, now);
+        this.play2D('ui_radar_ping', 0.35);
+        break;
       case 'streak_used': {
         const def = STREAK_BY_ID[ev.streak];
         if (ev.id === you) this.play2D('ui_streak_activate');
@@ -406,7 +424,10 @@ export class Feedback {
         }
         break;
       case 'gun_level':
-        if (ev.id === you) g.hud.notification(weaponName(ev.weaponId), 2000);
+        if (ev.id === you) {
+          g.hud.notification(weaponName(ev.weaponId), 2000);
+          this.play2D('weapon_switch', 0.7);
+        }
         break;
       case 'killcam':
         g.onKillcamData(ev.data);
@@ -441,7 +462,7 @@ export class Feedback {
       }
       case 'throw': {
         const r = g.remotes.map.get(ev.id);
-        if (r?.shown) { r.avatar.playGesture('reload'); this.play3D('grenade_pin', r.pose.pos, 'misc', 0.8); }
+        if (r?.shown) { r.avatar.playGesture('throw'); this.play3D('grenade_pin', r.pose.pos, 'misc', 0.8); }
         break;
       }
     }

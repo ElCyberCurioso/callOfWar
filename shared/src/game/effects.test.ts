@@ -5,14 +5,15 @@ import { ABILITY_BY_ID } from '../content/abilities';
 import { STREAK_BY_ID } from '../content/streaks';
 import { SCORE_VALUES } from '../content/scoring';
 import { createProjectile } from '../sim/projectile';
+import { HANDS, streakHandsMs } from '../sim/hands';
 import type { ClassLoadout, EquipmentId, StreakId } from '../types/content';
 import type { Vec3 } from '../types/math';
-import { applyDamage } from './combat';
+import { applyDamage, killPlayer } from './combat';
 import { spawnEntity } from './entities';
 import { activateStreak } from './streaks';
 import { awardScore } from './scoring';
 import type { MatchSim } from './match';
-import { box, drive, flatMap, humanSim, idle, P, place, playerInit } from './testkit';
+import { box, drive, flatMap, humanSim, idle, P, place, playerInit, useHands } from './testkit';
 import { DEFAULT_CLASSES } from '../content/classes';
 
 function loadout(patch: Partial<ClassLoadout>): ClassLoadout {
@@ -37,7 +38,8 @@ describe('equipment', () => {
     const b = place(sim, 2, { x: 0, y: 0, z: 8 }, Math.PI);
     const count = P(sim, 1).lethalCount;
     drive(sim, { 1: { yaw: 0, pitch: 0.15, btn: Btn.LETHAL } });
-    drive(sim, { 1: { yaw: 0, pitch: 0.15, btn: 0 } });
+    expect(P(sim, 1).lethalCount).toBe(count); // still in the hand
+    drive(sim, { 1: { yaw: 0, pitch: 0.15, btn: 0 } }, 20);
     expect(P(sim, 1).lethalCount).toBe(count - 1);
     const evs = sim.drainEvents();
     expect(evs.some((e) => e.ev.e === 'throw')).toBe(true);
@@ -127,8 +129,9 @@ describe('abilities', () => {
     const sim = humanSim({ map: flatMap(), players: [{ id: 1, team: 0, extra: { loadout: loadout({ ability: 'armor_plate' }) } }, { id: 2, team: 1 }] });
     const p = place(sim, 1, { x: 0, y: 0, z: 0 }, 0);
     drive(sim, { 1: { btn: Btn.ABILITY } });
-    drive(sim, { 1: { btn: 0 } });
-    expect(p.abilityCooldownMs).toBeGreaterThan(ABILITY_BY_ID.armor_plate.cooldownMs - 200);
+    expect(p.armor).toBe(0); // the plate is on its way
+    useHands(sim, 1, 0);
+    expect(p.abilityCooldownMs).toBeGreaterThan(ABILITY_BY_ID.armor_plate.cooldownMs - 500);
     expect(p.armor).toBeGreaterThan(0);
     sim.drainEvents();
     drive(sim, { 1: { btn: Btn.ABILITY } });
@@ -142,7 +145,7 @@ describe('abilities', () => {
   it('barrier adds collision that blocks bullets', () => {
     const sim = humanSim({ map: flatMap(), players: [{ id: 1, team: 0, extra: { loadout: loadout({ ability: 'barrier' }) } }, { id: 2, team: 1 }] });
     place(sim, 1, { x: 0, y: 0, z: 0 }, 0);
-    drive(sim, { 1: { btn: Btn.ABILITY, yaw: 0 } });
+    useHands(sim, 1, Btn.ABILITY, { yaw: 0 });
     const bar = [...sim.g.entities.values()].find((e) => e.kind === 'barrier');
     expect(bar).toBeDefined();
     expect(bar!.boxId).not.toBeNull();
@@ -208,7 +211,7 @@ describe('scorestreaks', () => {
           break;
         case 'advanced_radar':
           expect((sim.g.radar.get(grp)?.advUntil ?? 0) > sim.g.time).toBe(true);
-          expect((e.reveal.get(grp) ?? 0) > sim.g.time).toBe(true);
+          expect(evs.concat(sim.drainEvents()).some((x) => x.ev.e === 'radar_ping')).toBe(true);
           break;
         case 'radar_jammer':
           expect((sim.g.jammedUntil.get(1) ?? 0) > sim.g.time).toBe(true);
@@ -239,6 +242,69 @@ describe('scorestreaks', () => {
       }
     });
   }
+
+  it('asking for a streak takes the device out: it starts when the button is pressed, and dying keeps it', () => {
+    const sim = humanSim({
+      map: flatMap(),
+      players: [{ id: 1, team: 0, extra: { loadout: loadout({ streaks: ['scout_drone', null, null] }) } }, { id: 2, team: 1 }],
+    });
+    const p = place(sim, 1, { x: 0, y: 0, z: 0 }, 0);
+    place(sim, 2, { x: 20, y: 0, z: 20 }, 0);
+    p.streakReady[0] = true;
+    const drones = (): number => [...sim.g.entities.values()].filter((x) => x.kind === 'scout_drone').length;
+    sim.action(1, { a: 'streak', slot: 0 });
+    drive(sim, { 1: { btn: 0 } }, 12);
+    expect(p.weapon.busy).toBe(HANDS.STREAK);
+    expect(sim.drainEvents().some((x) => x.ev.e === 'streak_cast')).toBe(true);
+    expect([drones(), p.streakReady[0]]).toEqual([0, true]);
+    // no shooting meanwhile
+    drive(sim, { 1: { btn: Btn.FIRE } }, 6);
+    expect(sim.drainEvents().some((x) => x.ev.e === 'shot')).toBe(false);
+    killPlayer(sim.g, p, { attacker: null, cause: 'fall', fromPos: null });
+    idle(sim, 100);
+    expect([drones(), p.streakReady[0]]).toEqual([0, true]);
+
+    place(sim, 1, { x: 0, y: 0, z: 0 }, 0);
+    expect(p.cast).toBeNull();
+    sim.action(1, { a: 'streak', slot: 0 });
+    drive(sim, { 1: { btn: 0 } }, Math.ceil((streakHandsMs('scout_drone') / 1000) * 60) + 2);
+    expect([drones(), p.streakReady[0], p.weapon.busy]).toEqual([1, false, 0]);
+  });
+
+  it('a radar sends where everybody was at every sweep, not where they go', () => {
+    const sim = humanSim({
+      map: flatMap(),
+      players: [
+        { id: 1, team: 0, extra: { loadout: loadout({ streaks: ['recon_radar', 'advanced_radar', null] }) } },
+        { id: 2, team: 1 },
+        { id: 3, team: 0 },
+      ],
+    });
+    const p = place(sim, 1, { x: 0, y: 0, z: -35 }, Math.PI);
+    place(sim, 3, { x: 5, y: 0, z: -35 }, Math.PI);
+    place(sim, 2, { x: 0, y: 0, z: 0 }, 0);
+    sim.g.world.addDynamicBox({ min: { x: -40, y: 0, z: -20 }, max: { x: 40, y: 6, z: -19 }, surface: 'metal' });
+    idle(sim, 1500);
+    p.streakReady[0] = true;
+    sim.drainEvents();
+    activateStreak(sim.g, p, 0);
+    const pings: Array<{ to: unknown; t: number; ms: number; z: number; yaw: number | undefined }> = [];
+    const refresh = STREAK_BY_ID.recon_radar.params.refreshMs!;
+    for (let i = 0; i < (refresh * 2.5 * 60) / 1000; i++) {
+      drive(sim, { 2: { fwd: 1, yaw: 0 } });
+      for (const x of sim.drainEvents()) {
+        if (x.ev.e === 'radar_ping') pings.push({ to: x.to, t: sim.g.time, ms: x.ev.ms, z: x.ev.contacts[0]!.z, yaw: x.ev.contacts[0]!.yaw });
+      }
+      expect(sim.snapshotFor(1).players.some((q) => q.id === 2)).toBe(false); // the live position never leaves the server
+    }
+    const mine = pings.filter((x) => JSON.stringify(x.to) === '{"player":1}');
+    expect(mine.length).toBe(3);
+    expect(pings.length).toBe(6); // the ally gets it too, the enemy does not
+    expect(pings.every((x) => JSON.stringify(x.to) !== '{"player":2}')).toBe(true);
+    expect(mine[1]!.t - mine[0]!.t).toBeCloseTo(refresh, -2);
+    expect(mine[1]!.z).toBeGreaterThan(mine[0]!.z + 3);
+    expect(mine[0]!.yaw).toBeUndefined();
+  });
 
   it('auto turret shoots an enemy in range', () => {
     const sim = humanSim({

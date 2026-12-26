@@ -25,6 +25,8 @@ import { addShadowCaster } from './sceneRegistry';
 import { Rig } from './avatar/rig';
 import { SOLDIER_BONES, SOLDIER_BOUNDS, buildSoldierParts, soldierModel, UPPER_ARM_LEN, FORE_ARM_LEN, THIGH_LEN, SHIN_LEN } from './avatar/body';
 import { CH, sampleClip, type BakedSoldier } from './avatar/baked';
+import { B, Gestures, type GestureKind, type HandGoal } from './avatar/gestures';
+import { HandProp } from './avatar/handProp';
 import { avatarMaterials, relationMat, resolveLook, RELATION_COLORS, type AvatarMaterials, type Relation, type ResolvedLook } from './avatar/amat';
 import { solveTwoBone, quatRotX } from '../animation/ik';
 import { Spring } from '../animation/spring';
@@ -55,6 +57,8 @@ export interface AvatarState {
   visible: boolean;
   /** Optional 0..1: weapon lowered (menus, safe zones). */
   lowReady?: number;
+  /** Optional `PF` flags of the simulation: what the hands are doing (changing weapon, throwing, calling a streak…). */
+  flags?: number;
   /** Optional current hull height (m) for exact stance transitions (1.8 / 1.2 / 0.6). */
   height?: number;
 }
@@ -173,6 +177,8 @@ export class PlayerAvatar {
   // smoothed state
   private crouchW = 0;
   private proneW = 0;
+  /** Bend of the legs, with what the gestures add. */
+  private squat = 0;
   private sprintW = 0;
   private slideW = 0;
   private airW = 0;
@@ -186,8 +192,13 @@ export class PlayerAvatar {
   private time = Math.random() * 100;
   private pitchS = 0;
   private reloadT = 0;
-  private gestureT = -1;
-  private gesture: 'inspect' | 'reload' | null = null;
+  /** Mag swap started by an event: 0..1, -1 = none. */
+  private swapT = -1;
+  private readonly gestures = new Gestures();
+  private readonly prop: HandProp;
+  /** Weapon that waits for the old one to be put away. */
+  private nextWeapon: { def: WeaponDef; atts: readonly AttachmentDef[]; camo: CamoDef | null } | null = null;
+  private sinceShot = 10;
   private readonly kick = new Spring(0, 260, 0.55);
   private readonly land = new Spring(0, 160, 0.6);
   private readonly gunSprint = new HoldWeight(130, 0.66);
@@ -237,6 +248,7 @@ export class PlayerAvatar {
   private readonly sc = new Vector3();
   private readonly poleR = new Vector3(0.9, -0.7, -0.35);
   private readonly poleL = new Vector3(-0.5, -1, 0.05);
+  private readonly pole = new Vector3();
   private readonly muzzlePos = new Vector3();
   private readonly muzzleDir = new Vector3();
 
@@ -261,6 +273,7 @@ export class PlayerAvatar {
     this.holder = new TransformNode('avatar:holder', scene);
     this.holder.parent = this.aimNode;
     this.holder.rotationQuaternion = Quaternion.Identity();
+    this.prop = new HandProp(scene, assets, this.rig.node('handL'));
     this.buildBody(this.lod);
   }
 
@@ -299,7 +312,13 @@ export class PlayerAvatar {
     this.buildBody(this.lod);
   }
 
-  setWeapon(def: WeaponDef, attachments: readonly AttachmentDef[] = [], camo: CamoDef | null = null): void {
+  /** `switching`: the soldier is changing weapon, and the new one appears once the old one is out of the way. */
+  setWeapon(def: WeaponDef, attachments: readonly AttachmentDef[] = [], camo: CamoDef | null = null, switching = false): void {
+    if (switching && this.weapon && this.visible && this.deathT < 0) {
+      this.nextWeapon = { def, atts: attachments, camo };
+      return;
+    }
+    this.nextWeapon = null;
     this.weapon?.dispose();
     this.weaponArgs = { def, atts: [...attachments], camo };
     const w = buildWeaponMesh(this.scene, def, attachments, camo, this.assets, { lod: this.opts.weaponLod });
@@ -367,7 +386,7 @@ export class PlayerAvatar {
 
   /** Body draw calls (+ weapon). */
   drawCalls(): number {
-    return this.meshes.length + (this.weapon?.drawCalls() ?? 0);
+    return this.meshes.length + (this.weapon?.drawCalls() ?? 0) + this.prop.drawCalls;
   }
 
   // ================================================================== events
@@ -376,6 +395,7 @@ export class PlayerAvatar {
   fire(): { pos: Vector3; dir: Vector3 } {
     this.kick.impulse(this.weapon?.isHandgun ? 9 : 6);
     this.calm = 0;
+    this.sinceShot = 0;
     if (this.weapon?.actionKind === 'slide') this.slideKick = 1;
     if (this.weapon?.actionKind === 'bolt' || this.weapon?.actionKind === 'pump') this.cycleT = 0;
     if (this.weapon) this.weapon.getMuzzleWorld(this.muzzlePos, this.muzzleDir);
@@ -401,13 +421,24 @@ export class PlayerAvatar {
     lx /= l;
     lz /= l;
     this.fallDir.set(lx, 0, lz);
+    this.gestures.reset();
+    this.prop.show(null, 0);
+    this.takeNextWeapon();
     this.dropWeaponToHand();
   }
 
-  /** Plays a one-shot gesture (menus): 'inspect' turns the weapon to look at it; 'reload' a mag swap. */
-  playGesture(g: 'inspect' | 'reload'): void {
-    this.gesture = g;
-    this.gestureT = 0;
+  /**
+   * Plays a gesture by itself, without the flag of the simulation: 'inspect' turns the weapon to look at it, 'reload'
+   * swaps the magazine, 'throw' is an overhand throw… If its flag has already started it, it goes on as it was.
+   */
+  playGesture(g: 'reload' | GestureKind): void {
+    if (g === 'reload') this.swapT = 0;
+    else if (this.deathT < 0) this.gestures.play(g, g === 'inspect' ? 3.2 : undefined);
+  }
+
+  private takeNextWeapon(): void {
+    const n = this.nextWeapon;
+    if (n) this.setWeapon(n.def, n.atts, n.camo);
   }
 
   get isDead(): boolean {
@@ -458,6 +489,9 @@ export class PlayerAvatar {
     this.time += dt;
     this.visible = st.visible;
     if (!st.visible) {
+      this.gestures.reset();
+      this.prop.show(null, 0);
+      this.takeNextWeapon();
       this.applyVisibility();
       return;
     }
@@ -518,17 +552,23 @@ export class PlayerAvatar {
     }
 
     // reload / gesture timers
-    const reloading = st.reloading || this.gesture === 'reload';
+    const reloading = st.reloading || this.swapT >= 0;
     this.reloadW = damp(this.reloadW, reloading ? 1 : 0, 8, dt);
     if (reloading) this.reloadT = (this.reloadT + dt / (this.weapon?.isHandgun ? 1.5 : 2.1)) % 1;
     else this.reloadT = 0;
-    if (this.gestureT >= 0) {
-      this.gestureT += dt / (this.gesture === 'inspect' ? 3.2 : 2.1);
-      if (this.gestureT >= 1) {
-        this.gestureT = -1;
-        this.gesture = null;
-      }
+    if (this.swapT >= 0) {
+      this.swapT += dt / 2.1;
+      if (this.swapT >= 1) this.swapT = -1;
     }
+    // what trunk and arms are doing
+    this.sinceShot += dt;
+    const ges = this.gestures;
+    if (this.deathT < 0) {
+      ges.update(dt, st.flags ?? 0, this.weapon?.isHandgun ?? false, st.speed, this.sinceShot < 0.4);
+      if (this.nextWeapon && !ges.stowing) this.takeNextWeapon();
+      this.prop.show(ges.prop, this.fade);
+    }
+    this.squat = clamp01(this.crouchW + (ges.body[B.crouch] as number) - this.proneW);
 
     // gait phase (distance driven)
     const proneMove = this.proneW > 0.5;
@@ -608,7 +648,7 @@ export class PlayerAvatar {
       setLimbsRest(prone);
     }
     const pose = this.pose;
-    lerpPose(pose, stand, crouch, clamp01(this.crouchW - this.proneW));
+    lerpPose(pose, stand, crouch, this.squat);
     if (model) this.gaitPose(pose);
     if (this.proneW > 0.001) lerpPose(pose, pose, prone, this.proneW);
 
@@ -654,6 +694,24 @@ export class PlayerAvatar {
     pose[P.chRx] = (pose[P.chRx] as number) - pit * 0.32;
     pose[P.nkRx] = (pose[P.nkRx] as number) - pit * 0.2;
     pose[P.hdRx] = (pose[P.hdRx] as number) - pit * 0.3;
+    // gestures, over the gait and the aim
+    {
+      const b = ges.body;
+      const k = 1 - 0.65 * this.proneW;
+      const add = (i: P, v: number): void => void (pose[i] = (pose[i] as number) + v * k);
+      add(P.pelRy, b[B.pelRy] as number);
+      add(P.spRx, b[B.spRx] as number);
+      add(P.spRz, b[B.spRz] as number);
+      add(P.chRx, b[B.chRx] as number);
+      add(P.chRy, b[B.chRy] as number);
+      add(P.nkRx, (b[B.hdRx] as number) * 0.4);
+      add(P.hdRx, (b[B.hdRx] as number) * 0.6);
+      add(P.nkRy, (b[B.hdRy] as number) * 0.5);
+      add(P.hdRy, (b[B.hdRy] as number) * 0.5);
+      add(P.hdRz, b[B.hdRz] as number);
+      add(P.thLrx, (b[B.knee] as number) * -0.7);
+      add(P.shLrx, (b[B.knee] as number) * 0.8);
+    }
     // idle micro-movements (look around a bit when lowered)
     if (this.lowW > 0.01) {
       pose[P.nkRy] = (pose[P.nkRy] as number) + sinNoise(this.time * 0.35, 3) * 0.18 * this.lowW;
@@ -763,7 +821,7 @@ export class PlayerAvatar {
   private sampleGait(m: BakedSoldier, dt: number, dx: number, dz: number, yaw: number): void {
     const c = m.clips;
     const v = this.spd;
-    const cr = clamp01(this.crouchW - this.proneW);
+    const cr = this.squat;
     this.moveW = smoothstep(0.15, 0.9, v);
     // hips turn towards where the soldier goes; walking backwards plays the cycle in reverse
     if (dz < -0.3) this.backwards = true;
@@ -945,7 +1003,7 @@ export class PlayerAvatar {
     const spr = this.gunSprint.p * (1 - ads);
     const sprR = this.gunSprint.r * (1 - adsR);
     const rel = this.reloadW;
-    const reloadingNow = st.reloading || this.gesture === 'reload';
+    const reloadingNow = st.reloading || this.swapT >= 0;
     let x: number, y: number, z: number, rx: number, ry: number, rz: number;
     if (handgun) {
       x = lerp(-0.07, -0.12, ads);
@@ -997,18 +1055,14 @@ export class PlayerAvatar {
     y += -0.05 * rel;
     rx += 0.22 * rel;
     rz += 0.5 * rel;
-    // inspect gesture (menus)
-    if (this.gesture === 'inspect' && this.gestureT >= 0) {
-      const g = this.gestureT;
-      const turn = window01(g, 0.05, 0.25, 0.75, 0.95);
-      const flip = smoothstep(0.35, 0.6, g) * (1 - smoothstep(0.7, 0.9, g));
-      x += -0.12 * turn;
-      y += 0.06 * turn;
-      z += 0.08 * turn;
-      ry += -0.9 * turn;
-      rz += 0.5 * turn - 1.6 * flip;
-      rx += -0.15 * turn;
-    }
+    // gestures
+    const o = this.gestures.gun;
+    x += o[0] as number;
+    y += o[1] as number;
+    z += o[2] as number;
+    rx += o[3] as number;
+    ry += o[4] as number;
+    rz += o[5] as number;
     // steps and breathing: from the clips, or plain sines without them (procedural body, prone)
     const clip = this.model ? (1 - this.proneW) : 0;
     const ampN = clamp01(this.spd / 5.2) * (1 - ads * 0.6) * (1 - clip);
@@ -1031,7 +1085,7 @@ export class PlayerAvatar {
     this.keepInReach(w);
 
     // magazine + action animation
-    const rt = this.gesture === 'reload' && this.gestureT >= 0 ? this.gestureT : this.reloadT;
+    const rt = this.swapT >= 0 ? this.swapT : this.reloadT;
     const magOut = rel > 0.01 ? window01(rt, 0.12, 0.3, 0.58, 0.76) : 0;
     w.setMagOffset(-0.02 * magOut, -0.2 * magOut, 0.03 * magOut, 0.5 * magOut, 0);
     if (w.actionKind === 'slide') w.setActionT(this.slideKick);
@@ -1050,7 +1104,7 @@ export class PlayerAvatar {
     Vector3.TransformCoordinatesToRef(this.rig.node('upperArmR').position, this.rig.node('chest').getWorldMatrix(), this.vC);
     this.vC.subtractInPlace(this.vB);
     const over = this.vC.length() - ARM_REACH * 0.985;
-    if (over > 0) this.aimNode.position.addInPlace(this.vC.normalize().scaleInPlace(over));
+    if (over > 0 && this.gestures.right.w < 0.5) this.aimNode.position.addInPlace(this.vC.normalize().scaleInPlace(over));
   }
 
   /** Slides the support hand back along the weapon (`back`: unit vector, chest space) until the arm reaches `at`. */
@@ -1075,10 +1129,8 @@ export class PlayerAvatar {
     w.root.computeWorldMatrix(true);
     chest.getWorldMatrix().invertToRef(this.mA); // world → chest
     const rel = this.reloadW;
-    const rt = this.gesture === 'reload' && this.gestureT >= 0 ? this.gestureT : this.reloadT;
+    const rt = this.swapT >= 0 ? this.swapT : this.reloadT;
     const magW = rel > 0.01 ? window01(rt, 0.06, 0.16, 0.72, 0.86) * rel : 0;
-    const inspectW = this.gesture === 'inspect' && this.gestureT >= 0 ? 0 : 0;
-    void inspectW;
     for (const side of [1, -1] as const) {
       const sfx = side > 0 ? 'R' : 'L';
       const ua = rig.node(`upperArm${sfx}`);
@@ -1119,11 +1171,14 @@ export class PlayerAvatar {
       } else {
         this.mC.copyFrom(wm1);
       }
+      const goal = side > 0 ? this.gestures.right : this.gestures.left;
+      const pole = this.pole.copyFrom(side > 0 ? this.poleR : this.poleL);
+      if (goal.w > 0.001) this.leaveWeapon(goal, chest, pole);
       // target position in chest space
       this.mC.getTranslationToRef(this.vB);
       Vector3.TransformCoordinatesToRef(this.vB, this.mA, this.vC);
       const shoulder = ua.position;
-      const res = solveTwoBone(shoulder, this.vC, side > 0 ? this.poleR : this.poleL, UPPER_ARM_LEN, FORE_ARM_LEN, ua.rotationQuaternion as Quaternion);
+      const res = solveTwoBone(shoulder, this.vC, pole, UPPER_ARM_LEN, FORE_ARM_LEN, ua.rotationQuaternion as Quaternion);
       quatRotX(res.bend, fa.rotationQuaternion as Quaternion);
       ua.computeWorldMatrix(true);
       fa.computeWorldMatrix(true);
@@ -1134,9 +1189,22 @@ export class PlayerAvatar {
     }
   }
 
+  /** Takes the target of a hand (`mC`, world) from the weapon towards what a gesture wants of it. */
+  private leaveWeapon(goal: HandGoal, chest: TransformNode, pole: Vector3): void {
+    this.mC.decompose(this.sc, this.qA, this.vB);
+    Matrix.ComposeToRef(this.sc.set(1, 1, 1), goal.rot, goal.pos, this.mB);
+    this.mB.multiplyToRef(chest.getWorldMatrix(), this.mB);
+    this.mB.decompose(this.sc, this.qB, this.vC);
+    Vector3.LerpToRef(this.vB, this.vC, goal.w, this.vD);
+    Quaternion.SlerpToRef(this.qA, this.qB, goal.w, this.qC);
+    Matrix.ComposeToRef(this.sc.set(1, 1, 1), this.qC, this.vD, this.mC);
+    Vector3.LerpToRef(pole, goal.pole, goal.w, pole);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.prop.dispose();
     this.weapon?.dispose();
     this.weapon = null;
     for (const l of [0, 1] as const) for (const m of this.meshesLod[l] ?? []) m.dispose(false, false);

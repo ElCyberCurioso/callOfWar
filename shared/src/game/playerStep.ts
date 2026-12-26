@@ -3,11 +3,13 @@
  * `stepPlayerCore` with the same inputs so that prediction matches the authoritative result exactly.
  *
  * One InputCmd = one SIM_DT step: build MoveParams → stepMove → build WeaponCtx from the post-move state →
- * stepWeapon. Equipment, abilities, interactions and damage are server-only (events/snapshots).
+ * stepWeapon. What equipment, abilities and interactions do, and damage, is server-only (events/snapshots); the time
+ * they keep the hands busy is part of the step.
  */
 import { SIM_DT } from '../constants/index';
 import type { PerkEffects, RulesConfig, WeaponStats } from '../types/content';
 import type { CollisionWorld } from '../sim/collision';
+import type { HandsReady } from '../sim/hands';
 import type { InputCmd } from '../sim/input';
 import type { MoveEvents, MoveParams, MoveState } from '../sim/movement';
 import { createMoveEvents, defaultMoveParams, stepMove } from '../sim/movement';
@@ -55,6 +57,8 @@ export interface PlayerStepInputs {
   frozen: boolean;
   /** weaponSeedFor(matchSeed, playerId) */
   seed: number;
+  /** Equipment and ability at hand (none while undefined). */
+  hands?: HandsReady;
 }
 
 /** Slow multiplier of the stun grenade and speed multiplier of kinetic boost (content values). */
@@ -118,6 +122,8 @@ export function buildWeaponCtx(
   ctx.switchSpeedMult = inp.perks.switchSpeedMult;
   ctx.adsAllowed = true;
   ctx.seed = inp.seed;
+  ctx.frozen = inp.alive && inp.frozen;
+  ctx.hands = inp.hands;
   return ctx;
 }
 

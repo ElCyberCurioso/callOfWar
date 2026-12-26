@@ -3,8 +3,8 @@ import { t } from '../../localization';
 import { ensureName, type ScreenFactory } from '../app';
 import { api, ApiError } from '../../net/api';
 import { badge, confirmDialog, emptyBlock, errorBlock, loadingBlock, modal, panel, promptDialog, select, sfx, toast, toggle } from '../components/kit';
-import { draftFromRules, modeSelect, resolveDraft, rulesEditor } from '../components/rulesEditor';
-import { drawMapPreview, listMaps, loadMapDef, type MapInfoLite } from '../../core/maps';
+import { draftFromRules, resolveDraft, rulesEditor } from '../components/rulesEditor';
+import { listMaps, type MapInfoLite } from '../../core/maps';
 import { hasRealLauncher, services, type ChatMessage, type RoomSession } from '../../core/services';
 import { isMockMode, inviteUrl } from '../../core/config';
 import { lobbyPlayer } from '../../net/active';
@@ -18,6 +18,10 @@ import { emblemSvg, icon } from '../icons';
 import { MAX_CHAT_LEN, MAX_PASSWORD_LEN, SPECTATOR_TEAM, TEAM_NONE } from '@zf/shared/constants/index';
 import { showEndOfMatch } from '../overlays/endOfMatch';
 import { launchEnterMatch } from '../launch';
+import { artImg } from '../components/art';
+import { keepFocus, mapChoices, modeChoices, more, screenHead, tip } from '../components/visual';
+import { briefing } from './play';
+import { loadoutStrip } from './classes';
 
 function errText(code: string): string { return t(`err.${code}`) === `err.${code}` ? t('err.generic') : t(`err.${code}`); }
 
@@ -46,7 +50,7 @@ const screen: ScreenFactory = async ({ route, router }) => {
   let disposed = false;
   let spectate = route.query.spectate === '1';
   const home = (): void => router.navigate('/play');
-  const head = (title: string): HTMLElement => h('div', { class: 'screen-head' }, h('button', { class: 'back', onclick: home }, '← ' + t('common.back')), h('h1', null, title), h('span', { class: 'sub mono' }, code));
+  const head = (title: string): HTMLElement => screenHead(title, home, { sub: h('span', { class: 'mono' }, code) });
   const fail = (msg: string, retry?: () => void): void => { host.replaceChildren(head(t('room.title')), errorBlock(msg, retry)); };
   /** Partida en curso cerrada a jugadores: queda la opción de mirar. */
   const failLocked = (password?: string): void => {
@@ -92,7 +96,10 @@ const screen: ScreenFactory = async ({ route, router }) => {
     const maps: MapInfoLite[] = mapsCache;
     let lobby: LobbyState = s.lobby;
     const chatLog = h('div', { class: 'chat-log', 'aria-live': 'polite' });
-    const chatInput = h('input', { type: 'text', maxlength: MAX_CHAT_LEN, placeholder: t('chat.placeholder') });
+    const chatInput = h('input', { type: 'text', maxlength: MAX_CHAT_LEN, placeholder: t('chat.placeholder'), 'data-key': 'chat' });
+    /** Lo desplegado por el usuario sobrevive a cada actualización de la sala. */
+    const open = new Set<string>();
+    const fold = (id: string, label: string, ...c: HTMLElement[]): HTMLElement => more(label, open.has(id), (v) => { if (v) open.add(id); else open.delete(id); }, ...c);
     let channel: 'lobby' | 'team' = 'lobby';
     const chanSel = select<'lobby' | 'team'>('lobby', [['lobby', t('chat.all')], ['team', t('chat.team')]], (v) => (channel = v));
     const addChat = (m: ChatMessage): void => {
@@ -102,10 +109,8 @@ const screen: ScreenFactory = async ({ route, router }) => {
     };
     const sendChat = (): void => { const v = chatInput.value.trim(); if (!v) return; s.chat(v.slice(0, MAX_CHAT_LEN), channel); chatInput.value = ''; };
     chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); e.stopPropagation(); });
-    const canvas = h('canvas', { class: 'mappreview' });
     let qrOn = false;
     const qrBox = h('div');
-    let lastMap = '';
 
     const body = h('div');
     const isHost = (): boolean => lobby.hostId === s.you;
@@ -116,15 +121,15 @@ const screen: ScreenFactory = async ({ route, router }) => {
       const ctrl: HTMLElement[] = [];
       if (isHost() && !mine) {
         if (p.bot) ctrl.push(select<BotDifficulty>(p.botDifficulty ?? 'normal', BOT_DIFFICULTIES.map((d) => [d, t(`diff.${d}`)] as [BotDifficulty, string]), (d) => s.hostAction({ a: 'bot_difficulty', id: p.id, difficulty: d })));
-        if (!p.bot) ctrl.push(h('button', { class: 'btn small', title: t('lobby.transfer'), onclick: () => s.hostAction({ a: 'transfer', id: p.id }) }, '♛'));
-        if (MODE_BY_ID[lobby.settings.modeId]?.teams) ctrl.push(h('button', { class: 'btn small', title: t('lobby.moveTeam'), onclick: () => s.hostAction({ a: 'move_team', id: p.id, team: p.team === 0 ? 1 : 0 }) }, '⇄'));
-        ctrl.push(h('button', { class: 'btn small danger', title: p.bot ? t('lobby.removeBot') : t('lobby.kick'), onclick: () => void (p.bot ? s.hostAction({ a: 'remove_bot', id: p.id }) : confirmDialog(t('lobby.kick'), t('lobby.kickConfirm', { name: p.name }), { danger: true }).then((ok) => { if (ok) s.hostAction({ a: 'kick', id: p.id }); })) }, '✕'));
+        if (!p.bot) ctrl.push(h('button', { class: 'btn small', title: t('lobby.transfer'), 'aria-label': t('lobby.transfer'), onclick: () => s.hostAction({ a: 'transfer', id: p.id }) }, icon('crown', 14)));
+        if (MODE_BY_ID[lobby.settings.modeId]?.teams) ctrl.push(h('button', { class: 'btn small', title: t('lobby.moveTeam'), 'aria-label': t('lobby.moveTeam'), onclick: () => s.hostAction({ a: 'move_team', id: p.id, team: p.team === 0 ? 1 : 0 }) }, icon('swap', 14)));
+        ctrl.push(h('button', { class: 'btn small danger', title: p.bot ? t('lobby.removeBot') : t('lobby.kick'), 'aria-label': p.bot ? t('lobby.removeBot') : t('lobby.kick'), onclick: () => void (p.bot ? s.hostAction({ a: 'remove_bot', id: p.id }) : confirmDialog(t('lobby.kick'), t('lobby.kickConfirm', { name: p.name }), { danger: true }).then((ok) => { if (ok) s.hostAction({ a: 'kick', id: p.id }); })) }, icon('close', 14)));
       }
-      if (!mine && !p.bot) ctrl.push(h('button', { class: 'btn small ghost', title: t('social.playerActions'), 'aria-label': t('social.playerActions'), onclick: () => void openPlayersDialog(s) }, '⋯'));
+      if (!mine && !p.bot) ctrl.push(h('button', { class: 'btn small ghost', title: t('social.playerActions'), 'aria-label': t('social.playerActions'), onclick: () => void openPlayersDialog(s) }, icon('dots', 14)));
       return h('div', { class: `player${mine ? ' me' : ''}${p.connected ? '' : ' off'}` },
         emblemSvg(p.cosmetics.emblem, 20),
         h('div', null, p.host ? icon('crown', 13) : null, ' ', p.name, ' ', p.bot ? badge(`BOT · ${t(`diff.${p.botDifficulty ?? 'normal'}`)}`) : null, !p.connected ? badge(t('lobby.disconnected'), 'red') : null, h('div', null, callingCard(p.cosmetics))),
-        h('div', { class: 'row' }, h('span', { class: 'lvl', title: p.verifiedLevel !== undefined ? t('lobby.verified', { n: p.verifiedLevel }) : t('lobby.unverified') }, `${p.prestige ? 'P' + p.prestige + ' ' : ''}${p.level}`), h('span', { class: p.ready ? 'ready' : 'notready' }, p.ready ? '✔ ' + t('lobby.ready') : '…'), p.bot ? null : h('span', { class: 'mono muted' }, `${p.ping}ms`)),
+        h('div', { class: 'row' }, h('span', { class: 'lvl', title: p.verifiedLevel !== undefined ? t('lobby.verified', { n: p.verifiedLevel }) : t('lobby.unverified') }, `${p.prestige ? 'P' + p.prestige + ' ' : ''}${p.level}`), h('span', { class: p.ready ? 'ready' : 'notready', title: p.ready ? t('lobby.ready') : t('lobby.waiting') }, p.ready ? [icon('check', 13), ' ', t('lobby.ready')] : icon('clock', 13)), p.bot ? null : h('span', { class: 'mono muted' }, `${p.ping}ms`)),
         ctrl.length ? h('div', { class: 'row ctrl' }, ctrl) : null);
     };
 
@@ -157,7 +162,7 @@ const screen: ScreenFactory = async ({ route, router }) => {
       const hostBar = hostMode ? panel(t('lobby.hostControls'), h('div', { class: 'row' },
         h('button', { class: 'btn primary', disabled: lobby.phase !== 'lobby', title: lobby.phase === 'ended' ? t('lobby.startWait') : '', onclick: () => s.hostAction({ a: 'start' }) }, t('lobby.start')),
         lobby.phase === 'countdown' ? h('button', { class: 'btn', onclick: () => s.hostAction({ a: 'pause_countdown', paused: !lobby.countdownPaused }) }, lobby.countdownPaused ? t('lobby.resume') : t('lobby.pause')) : null,
-        h('button', { class: 'btn', onclick: () => s.hostAction({ a: 'add_bot' }) }, '+ BOT'),
+        h('button', { class: 'btn', onclick: () => s.hostAction({ a: 'add_bot' }) }, icon('bot', 15), t('lobby.addBot')),
         h('button', { class: 'btn', onclick: () => s.hostAction({ a: 'balance' }) }, t('lobby.balance')),
         h('button', { class: 'btn', onclick: () => s.hostAction({ a: 'lock_teams', locked: !lobby.teamsLocked }) }, lobby.teamsLocked ? t('lobby.unlockTeams') : t('lobby.lockTeams')),
         h('button', { class: 'btn', onclick: () => s.hostAction({ a: 'visibility', isPublic: !lobby.settings.isPublic }) }, lobby.settings.isPublic ? t('lobby.makePrivate') : t('lobby.makePublic')),
@@ -170,12 +175,12 @@ const screen: ScreenFactory = async ({ route, router }) => {
       const vote = lobby.vote ? panel(t('lobby.vote.title', { kind: voteLabel(lobby.vote) }), lobby.vote.kind === 'next_map' ? null : h('p', { class: 'muted' }, t('vote.need', { n: pollCounts(lobby).need, by: lobby.players.find((p) => p.id === lobby.vote?.by)?.name ?? '?' })), h('div', { class: 'vote' }, lobby.vote.options.map((o, i) => {
         const count = Object.values(lobby.vote?.ballots ?? {}).filter((b) => b === i).length;
         const label = maps.find((m) => m.id === o)?.name ?? (MODE_BY_ID[o as keyof typeof MODE_BY_ID]?.name ?? (o === 'yes' ? t('common.yes') : o === 'no' ? t('common.no') : o));
-        return h('button', { class: `btn${lobby.vote?.ballots[s.you] === i ? ' mine' : ''}`, onclick: () => { sfx('ui_click'); s.vote(i); } }, `${label} (${count})`);
+        return h('button', { class: `btn${lobby.vote?.ballots[s.you] === i ? ' mine' : ''}`, 'data-key': `v${i}`, onclick: () => { sfx('ui_click'); s.vote(i); } }, maps.some((m) => m.id === o) ? artImg('maps', o) : null, `${label} (${count})`);
       }))) : null;
 
       const tour = lobby.tournament;
       const tourPanel = tour ? panel(t('tour.matchOf', { name: tour.name }), h('div', { class: 'tour-vs' }, tour.players[0], h('span', { class: 'muted' }, ' vs '), tour.players[1]),
-        h('p', { class: 'muted' }, tour.winner ? t('tour.roomWinner', { name: tour.winner }) : t('tour.roomHint')),
+        tour.winner ? h('p', { class: 'muted' }, t('tour.roomWinner', { name: tour.winner })) : tip(t('tour.roomHint')),
         h('div', null, h('button', { class: `btn${tour.winner ? ' primary' : ''}`, onclick: () => router.navigate(`/tournament/${tour.code}`) }, t('tour.backToBracket')))) : null;
 
       const classOpts = allClassesForPicker();
@@ -183,7 +188,7 @@ const screen: ScreenFactory = async ({ route, router }) => {
         updatePrefs({ activeClass: id }); s.setLoadout(activeClass()); toast(t('lobby.classSet'), 'success');
       });
 
-      body.replaceChildren(h('div', { class: 'lobby' },
+      keepFocus(body, () => body.replaceChildren(h('div', { class: 'lobby' },
         h('div', { class: 'col' },
           panel(null, h('div', { class: 'row between' },
             h('div', null, h('div', { class: 'muted' }, lobby.settings.name), h('div', { class: 'code-big' }, lobby.code)),
@@ -200,22 +205,20 @@ const screen: ScreenFactory = async ({ route, router }) => {
             spectators.length ? h('div', null, h('h4', { class: 'muted' }, t('lobby.spectators')), spectators.map(playerRow)) : null,
             observeRow(myP, teams),
             h('div', { class: 'row', style: 'margin-top:12px' },
-              h('button', { class: `btn ${myP?.ready ? '' : 'primary'}`, onclick: () => s.setReady(!myP?.ready) }, myP?.ready ? t('lobby.notReady') : t('lobby.imReady')),
-              h('label', { class: 'field', style: 'flex-direction:row;align-items:center;gap:8px' }, h('span', null, t('lobby.class')), classSel),
-              h('button', { class: 'btn', onclick: () => void openClassEditor(s) }, t('lobby.editClass')),
+              h('button', { class: `btn big ${myP?.ready ? '' : 'primary'}`, onclick: () => s.setReady(!myP?.ready) }, myP?.ready ? t('lobby.notReady') : t('lobby.imReady')),
               canStartVote(s) ? h('button', { class: 'btn', onclick: () => void openVoteDialog(s) }, t('vote.propose')) : null,
               s.sendRtc && !s.offline ? h('button', { class: 'btn', onclick: () => void openVoiceDialog(s) }, t('voice.title')) : null,
-              h('button', { class: 'btn danger ghost', onclick: () => { s.leave(); home(); } }, t('lobby.leave')))),
+              h('button', { class: 'btn danger ghost', style: 'margin-left:auto', onclick: () => { s.leave(); home(); } }, t('lobby.leave')))),
+          panel(t('lobby.class'), h('div', { class: 'my-class' }, loadoutStrip(activeClass()),
+            h('div', { class: 'col' }, h('label', { class: 'field' }, h('span', { class: 'field-label' }, t('lobby.chosen')), classSel), h('button', { class: 'btn', onclick: () => void openClassEditor(s) }, t('lobby.editClass'))))),
           hostBar,
-          panel(t('room.rules') + (hostMode ? '' : ' · ' + t('lobby.readOnly')),
-            h('div', { class: 'row' }, h('span', { class: 'field-label' }, t('room.mode')), modeSelect(lobby.settings.modeId, (m) => s.hostAction({ a: 'settings', settings: { modeId: m, mutators: [], rules: resolveDraft({ modeId: m, overrides: { botCount: lobby.settings.rules.botCount }, mutators: [], hardcore: false }) } }), !hostMode)),
-            h('p', { class: 'muted' }, mode?.description ?? ''),
-            rulesEditor(draft, (_d, rules) => { s.hostAction({ a: 'settings', settings: { mutators: _d.mutators, rules } }); }, { readOnly: !hostMode }))),
+          panel(t('room.rules') + (hostMode ? '' : ` (${t('lobby.readOnly')})`),
+            rulesEditor(draft, (_d, rules) => { s.hostAction({ a: 'settings', settings: { mutators: _d.mutators, rules } }); }, { readOnly: !hostMode, open }))),
         h('div', { class: 'col' },
-          panel(t('room.map'), h('div', { class: 'maplist' }, maps.map((m) => h('button', { class: `chip${m.id === lobby.settings.mapId ? ' on' : ''}`, disabled: !hostMode, onclick: () => s.hostAction({ a: 'settings', settings: { mapId: m.id } }) }, m.name))), canvas, h('p', { class: 'muted' }, maps.find((m) => m.id === lobby.settings.mapId)?.description ?? '')),
-          panel(t('chat.title'), h('div', { class: 'chat' }, chatLog, h('div', { class: 'chat-in' }, chanSel, chatInput, h('button', { class: 'btn', onclick: sendChat }, '➤')))))));
-      if (lastMap !== lobby.settings.mapId) { lastMap = lobby.settings.mapId; void loadMapDef(lobby.settings.mapId).then((m) => drawMapPreview(canvas, m)); }
-      else void loadMapDef(lobby.settings.mapId).then((m) => drawMapPreview(canvas, m));
+          h('section', { class: 'panel col' }, briefing(lobby.settings.mapId, maps.find((m) => m.id === lobby.settings.mapId)?.name ?? lobby.settings.mapId, lobby.settings.modeId),
+            hostMode ? fold('map', t('lobby.changeMap'), mapChoices(maps, lobby.settings.mapId, (id) => s.hostAction({ a: 'settings', settings: { mapId: id } }))) : null,
+            hostMode ? fold('mode', t('lobby.changeMode'), modeChoices(lobby.settings.modeId, (m) => s.hostAction({ a: 'settings', settings: { modeId: m, mutators: [], rules: resolveDraft({ modeId: m, overrides: { botCount: lobby.settings.rules.botCount }, mutators: [], hardcore: false }) } }))) : null),
+          panel(t('chat.title'), h('div', { class: 'chat' }, chatLog, h('div', { class: 'chat-in' }, chanSel, chatInput, h('button', { class: 'btn', 'aria-label': t('chat.send'), title: t('chat.send'), onclick: sendChat }, icon('send', 16)))))))));
       void renderQr();
     };
 
@@ -229,7 +232,6 @@ const screen: ScreenFactory = async ({ route, router }) => {
       } catch { qrBox.replaceChildren(emptyBlock(t('err.generic'))); }
     }
 
-    head;
     host.replaceChildren(head(lobby.settings.name || t('room.title')), body);
     render();
     const tick = setInterval(() => { if (lobby.phase === 'countdown') render(); }, 1000);

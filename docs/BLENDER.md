@@ -15,6 +15,8 @@ En Git Bash, desde la raíz. Si Blender no está en su carpeta habitual: `export
 | Cargadores ampliados | `bash tools/blender/pack.sh cargadores lod=0.22` | `cargadores.glb` + 3 WebP |
 | Granadas, dispositivos y habilidades | `HILOS=4 bash tools/blender/pack.sh equipo margin=0.002 dist=0.02` | `equipo.glb` + 3 WebP |
 | Apoyos de racha y bomba | `HILOS=4 bash tools/blender/pack.sh rachas dist=0.15 gap=0.05` | `rachas.glb` + 3 WebP |
+| Aparatos de mano (rachas y habilidades) | `HILOS=4 bash tools/blender/pack.sh manos dist=0.012 margin=0.0018` | `manos.glb` + 3 WebP |
+| Aparatos de la mano izquierda (rachas y habilidades) | `HILOS=4 bash tools/blender/pack.sh manos` | `manos.glb` + 3 WebP |
 | Muñecos del campo de tiro | `HILOS=4 bash tools/blender/dianas.sh` | `dianas.glb` + 3 WebP |
 | Brazos | `bash tools/blender/arms.sh` | `arms.glb` + 3 WebP |
 | Elementos del mapa | `bash tools/blender/props.sh` | `props.glb` + 3 WebP |
@@ -81,9 +83,46 @@ color del equipo lo pone el juego encima (`client/src/render/entities/`).
 | Bomba | plantada, abre la tapa y su pantalla enseña la cuenta real de la ronda |
 | Muñecos | se estremecen hacia donde empuja la bala, guardan las marcas, caen sobre su bisagra y se levantan; los móviles van en vagoneta |
 
-- La simulación lanza la granada al pulsar la tecla, pero la mano se abre 0,27 s después: hasta entonces la propia no se dibuja, y luego sale de la mano
-  y alcanza a la simulada (`EntityVisuals.throwing`). Su recorrido real no cambia.
+- La granada sale cuando la mano se abre (42 % del gesto), también en la simulación (`shared/src/sim/hands.ts`).
 - La silueta del muñeco y sus zonas de impacto difieren como mucho 24 mm: las zonas son las mismas que las de un jugador.
+
+## Aparatos de mano (`manos.py`)
+
+Lo que saca la mano izquierda al pedir una racha o usar una habilidad. Las formas comunes con `equipo.py` están en `formas.py`. El gesto va de 0 a 1 y
+el efecto llega siempre en 0,62 (`DEVICE_ACT`): ahí se pulsa el botón o se suelta lo que se queda en el suelo.
+
+| Pieza | Para qué | Qué se mueve |
+|---|---|---|
+| `tableta` | radares, inhibidor de radar, drones y tormenta PEM | arranca, enseña lo que se pide y lo confirma; el pulgar baja a la tecla |
+| `radio` | ataque de precisión y cañonero | se acerca a la boca, se aprieta el pulsador y sube el nivel de la voz |
+| `baliza` | suministros | el pulgar destapa, prende y se lanza |
+| `torreta`, `maletin` | torreta y habilidades que se colocan | cuelgan del asa y se posan delante; el maletín lleva un sello según la habilidad |
+| `detonador`, `pulsador`, `inyector`, `placa` | explosivos, pulso, impulso cinético y blindaje | tapa y botón; anillo que se carga; tapón y líquido que baja; se mete tras el chaleco |
+
+- El recorrido de la mano y del arma (`deviceHand`) y el agarre de cada objeto (`FIT`) están en `client/src/render/weapon/heldDevice.ts`.
+- El guante está modelado cerrado: para abrirlo hacen falta los huesos `FP_HAND_BONES` (`avatar/fpHand.ts`) en el esqueleto de los brazos. Sin ellos los
+  dedos atraviesan la tableta y la placa.
+- El sello sanitario es una cruz blanca sobre verde. La roja sobre blanco es un emblema protegido: no usarla.
+
+## Rachas y habilidades en la mano (`manos.py`)
+
+`weapon/heldDevice.ts` lleva la mano izquierda, los dedos y el arma, que baja en la derecha; `weapon/deviceScreen.ts` pinta las pantallas. El
+efecto llega al 62 % del gesto, cuando el botón se hunde o la mano suelta lo que deja.
+
+| Aparato | Lo usan |
+|---|---|
+| Tableta | radares, inhibidor, drones y tormenta EMP |
+| Radio | ataque de precisión y cañonero |
+| Baliza de humo | suministros |
+| Torreta plegada | torreta automática |
+| Detonador | carga remota |
+| Inyector, placa, pulsador, maletín | habilidades |
+
+## Imágenes de los menús (`ui_img.py`, `tools/ui_shots.mjs`)
+
+`client/public/img/`: rachas, armas, accesorios, equipo y habilidades se renderizan con los mismos modelos del juego
+(`bash tools/blender/ui_img.sh`); mapas y operadores son fotos del juego (`node tools/ui_shots.mjs <carpeta>` y
+`PNG=<carpeta> bash tools/blender/ui_img.sh capturas`).
 
 ## Primera persona: qué se anima
 
@@ -114,7 +153,11 @@ En las armas largas de cargador las dos inspecciones se alternan. Las demás usa
 
 Las recargas también valen para subfusiles, bullpup y fusiles con palanca lateral: donde el AX-14 suelta el cierre de una palmada, estos tiran de la
 palanca y la sueltan en la misma marca. Escopeta de corredera, ametralladoras, cerrojo, pistolas y revólver tienen su propia secuencia en
-`viewmodel.ts`. Al disparar se mueve el cierre de cada arma; la palanca solo en las que la llevan unida a él. Una pistola vacía se queda abierta.
+`viewmodel.ts`. Al sacar un arma nueva se monta con el final de la recarga en vacío. Al disparar se mueve el cierre de cada arma; la palanca solo en las que la llevan unida a él. Una pistola vacía se queda abierta.
+
+La mano izquierda agarra el cargador que de verdad lleva el arma: `weapon/magGrip.ts` mide su malla (base, altura y profundidad) y pone ahí la palma.
+Los clips se animaron con la mano en el del AX-14 (`MAG_HAND` en `fp_anims.py`); si ese cargador cambia, hay que actualizarla y regenerar. Lo comprueba
+`models.test.ts` con las 18 armas y todos sus cargadores.
 
 ### Cómo se consigue el peso (`tools/blender/motion.py`)
 
@@ -145,6 +188,10 @@ escopeta de corredera se ve a los demás accionar el arma tras cada tiro.
 
 Límites conocidos: la bota es rígida, así que al despegar la puntera entra hasta 1,8 cm en el suelo; y en el deslizamiento, con la Kestrel V, la
 mano izquierda queda a 2,3 cm del arma.
+
+Los gestos de tronco y brazos (cambiar de arma, lanzar, pedir una racha, culatazo, trabajar en la bomba, trepar, aturdido…) no son clips: los mezcla
+`avatar/gestures.ts` sobre la marcha y la puntería a partir de los indicadores de la simulación (`PF`). Si el indicador baja antes de tiempo, el gesto se
+retira con suavidad. El arma cambia de modelo a mitad del gesto (`SWAP_AT`).
 
 ## Módulos del mapa
 

@@ -99,12 +99,13 @@ TransformNodes linked to a Babylon `Skeleton`; the body is one skinned mesh per 
 `shared/src/sim/hitbox.ts` (1.8 m standing, eyes ≈1.63; crouch 1.2; prone 0.6 lying along the yaw direction,
 legs towards −Z) — verified with the hitbox overlay of the dev page.
 
-- `setWeapon(def, attachments?, camo?)`, `setWeaponCamo(camo)`, `setCosmetics(cosmetics, operator)`,
+- `setWeapon(def, attachments?, camo?, switching?)` (`switching`: the model changes halfway through the gesture),
+  `setWeaponCamo(camo)`, `setCosmetics(cosmetics, operator)`,
   `setRelation(rel)` (team strips on back plate, shoulders and helmet), `setHighlighted(b)` (overlay + outline
-  in the relation colour), `setLod(0|1)`, `playGesture('inspect' | 'reload')`.
+  in the relation colour), `setLod(0|1)`, `playGesture('reload' | GestureKind)` (`avatar/gestures.ts`).
 - `update(dtMs, st: AvatarState)`: `pos` (feet, world), `yaw`, `pitch` (+ up), `stance 0|1|2`, `speed` (m/s),
   `localVel { fwd, right }` (m/s), `sprinting`, `sliding`, `airborne`, `ads`, `reloading`, `alive`, `visible`,
-  optional `lowReady 0..1`, optional `height` (hull height for exact stance blending).
+  optional `flags` (PF of the simulation: start and withdraw the gestures), `lowReady 0..1`, optional `height` (hull height for exact stance blending).
   Gait phase advances with distance; strafing/back-pedal from `localVel`; crouch-walk, prone crawl, slide,
   jump tuck, aim pitch spread over spine/chest/neck/head, reload gesture, weapon recoil.
 - `fire()` → `{ pos, dir }` muzzle world (shared vectors) and calls `onShot(pos, dir, suppressed)`.

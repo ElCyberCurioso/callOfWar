@@ -106,7 +106,7 @@ export class RemotePlayers {
       this.map.set(id, r);
     }
     if (r.relation !== rel) { r.relation = rel; r.avatar.setRelation(rel); }
-    if (r.weaponId !== weaponId && weaponId) this.setWeapon(r, weaponId);
+    if (!r.weaponId && weaponId) this.setWeapon(r, weaponId);
     return r;
   }
 
@@ -119,11 +119,12 @@ export class RemotePlayers {
     }
   }
 
-  private setWeapon(r: Remote, weaponId: string): void {
+  /** `switching`: el arma nueva sale cuando el soldado ha guardado la vieja. */
+  private setWeapon(r: Remote, weaponId: string, switching = false): void {
     r.weaponId = weaponId;
     const re = this.roster.get(r.id);
     const wl = re?.primary.weaponId === weaponId ? re.primary : re?.secondary.weaponId === weaponId ? re.secondary : null;
-    r.avatar.setWeapon(weaponDef(weaponId), wl ? attachmentDefs(wl.attachments) : [], wl ? camoDef(wl.camo) : null);
+    r.avatar.setWeapon(weaponDef(weaponId), wl ? attachmentDefs(wl.attachments) : [], wl ? camoDef(wl.camo) : null, switching);
   }
 
   /**
@@ -205,7 +206,7 @@ export class RemotePlayers {
       const p = r.pose;
       const aliveFlag = has && (p.flags & PF.ALIVE) !== 0;
       if (has) {
-        if (p.weaponId && p.weaponId !== r.weaponId) this.setWeapon(r, p.weaponId);
+        if (p.weaponId && p.weaponId !== r.weaponId) this.setWeapon(r, p.weaponId, r.shown && (p.flags & PF.SWITCHING) !== 0);
         const rel = this.relationOf(p.team);
         if (rel !== r.relation) { r.relation = rel; r.avatar.setRelation(rel); }
       }
@@ -243,6 +244,7 @@ export class RemotePlayers {
       st.airborne = (p.flags & PF.AIR) !== 0;
       st.ads = (p.flags & PF.ADS) !== 0;
       st.reloading = (p.flags & PF.RELOAD) !== 0;
+      st.flags = has ? p.flags : 0;
       st.alive = r.alive;
       st.visible = r.id !== this.hiddenId;
       st.height = PLAYER_HEIGHTS[p.stance] ?? 1.8;

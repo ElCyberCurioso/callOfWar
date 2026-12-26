@@ -79,14 +79,14 @@ export const ABILITIES_EN: Table = {
 };
 
 export const STREAKS_EN: Table = {
-  recon_radar: ['Recon Radar', 'Shows enemies that move or fire unsuppressed on the minimap.'],
+  recon_radar: ['Recon Radar', 'Every pulse marks where each enemy is on the minimap. The dot fades until the next one.'],
   supply_drop: ['Supply Drop', 'Drops a capsule on your position with ammo and equipment for the team.'],
   radar_jammer: ['Radar Jammer', 'Enemy radars and minimaps show only noise for 20 seconds.'],
   scout_drone: ['Scout Drone', 'Surveillance drone that marks enemies within 35 m. It can be shot down.'],
   auto_turret: ['Auto Turret', 'Places a turret that fires at enemies in its cone of vision for 45 seconds.'],
   precision_strike: ['Precision Strike', 'Mark a point on the tactical map: three artillery impacts after a short delay.'],
   combat_drone: ['Combat Drone', 'Armed drone that patrols and attacks visible enemies for 35 seconds.'],
-  advanced_radar: ['Advanced Radar', 'Reveals every enemy and where they are looking, moving or not.'],
+  advanced_radar: ['Advanced Radar', 'Pulses twice as often, and each dot shows where the enemy is looking.'],
   gunship: ['Gunship', 'An aircraft circles the marked area and attacks enemies for 30 seconds.'],
   emp_storm: ['EMP Storm', 'Disables enemy equipment, streaks, radars and electronic sights for 15 seconds.'],
 };

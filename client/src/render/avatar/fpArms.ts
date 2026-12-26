@@ -9,8 +9,9 @@ import type { Matrix } from '@babylonjs/core/Maths/math.vector';
 import { SLEEVE_TILE, TILE, linearPaint, type AvatarMatKey, type ResolvedLook } from './amat';
 import { bunch, crease, foldTone, gauss, slack } from './cloth';
 import { addHand } from './hands';
+import { FP_HAND_BONES, handWeight, type FpHandBone, type HandWeight } from './fpHand';
 import { PAINT, makeKit } from './kit';
-import { SkinBatches, freeze, type RestFrames, type SkinData } from './rig';
+import { SkinBatches, freeze, type Rig, type SkinData } from './rig';
 import { around, smooth, type RGB, type Ring } from './skinGeo';
 
 const FRONT = Math.PI / 2;
@@ -44,9 +45,9 @@ const BALL_VERTS = (BALL.nu + 1) * (BALL.nv + 1);
 
 /**
  * Arms made in Blender (tools/blender/arms.py). They hang straight in the bind pose, so the weights follow from the
- * height: upper arm, forearm and, for the glove, hand.
+ * height: upper arm, forearm and, for the glove, hand. The left one also gets its fingers, if the skeleton has them.
  */
-function bakedArms(assets: AssetManager, rest: RestFrames, ua: number, fa: number, look: ResolvedLook): SkinData | null {
+function bakedArms(assets: AssetManager, rest: Rig, ua: number, fa: number, look: ResolvedLook): SkinData | null {
   const doc = assets.model('arms');
   if (!doc) return null;
   const sep = Number(doc.extras.sep);
@@ -71,6 +72,8 @@ function bakedArms(assets: AssetManager, rest: RestFrames, ua: number, fa: numbe
   });
   const R = arm('R');
   const L = arm('L');
+  const joints = rest.has('thumbL1') ? new Map<FpHandBone, number>((['handL', ...FP_HAND_BONES.map((b) => b.name)] as FpHandBone[]).map((b) => [b, rest.idx(b)])) : null;
+  const hw: HandWeight = { a: 'handL', b: 'handL', w: 0 };
   let v = 0;
   let ix = 0;
   for (const { p, hand } of prims) {
@@ -92,6 +95,13 @@ function bakedArms(assets: AssetManager, rest: RestFrames, ua: number, fa: numbe
       d.bones[v * 4 + 1] = hand ? a.hand : a.fore;
       d.weights[v * 4] = 1 - far;
       d.weights[v * 4 + 1] = far;
+      if (!hand || !joints || x > 0 || far < 1) continue;
+      handWeight(x + sep, y + ua + fa, p.positions[i * 3 + 2] as number, hw);
+      if (hw.w <= 0 && hw.a === 'handL') continue;
+      d.bones[v * 4] = joints.get(hw.a) as number;
+      d.bones[v * 4 + 1] = joints.get(hw.b) as number;
+      d.weights[v * 4] = 1 - hw.w;
+      d.weights[v * 4 + 1] = hw.w;
     }
   }
   // plain cloth: a few texels from the outermost point of the glove (what lies under another layer is baked black)
@@ -130,7 +140,7 @@ function bakedArms(assets: AssetManager, rest: RestFrames, ua: number, fa: numbe
   return d;
 }
 
-export function buildFpArms(assets: AssetManager, rest: RestFrames, ua: number, fa: number, look: ResolvedLook): { key: AvatarMatKey | 'arms'; data: SkinData }[] {
+export function buildFpArms(assets: AssetManager, rest: Rig, ua: number, fa: number, look: ResolvedLook): { key: AvatarMatKey | 'arms'; data: SkinData }[] {
   const baked = bakedArms(assets, rest, ua, fa, look);
   if (baked) return [{ key: 'arms', data: baked }];
   const cheap = useCheapMaterials(assets.graphics);

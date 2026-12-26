@@ -34,6 +34,8 @@ export const FIN = {
   anod: 7,
   /** Copper-jacketed bullet. */
   copper: 8,
+  /** Red plastic of a shotgun shell. */
+  hull: 9,
 } as const;
 export type Finish = (typeof FIN)[keyof typeof FIN];
 
@@ -54,6 +56,7 @@ export const SUBSTANCE: Record<Exclude<keyof typeof FIN, 'base' | 'polymer'>, Su
   void: { color: [0.004, 0.004, 0.0045], metallic: 0, roughness: 1, stipple: 0 },
   anod: { color: [0.09, 0.0875, 0.085], metallic: 0.9, roughness: 0.5, stipple: 0 },
   copper: { color: [0.62, 0.3, 0.17], metallic: 1, roughness: 0.34, stipple: 0 },
+  hull: { color: [0.33, 0.018, 0.014], metallic: 0, roughness: 0.42, stipple: 0 },
 };
 
 /** What the layer's own material is made of. */
@@ -116,7 +119,7 @@ const BEGIN = `
   gS = max(gS, vGun.w);
   // what is under the coating (paint on a receiver still sits on metal)
   gMet = f == 6 ? 0.0 : (zfGunA.w > 0.5 && f < 2 ? 1.0 - float(f) : step(0.5, gM));
-  bool coated = f != 2 && f != 5 && f != 6 && f != 8;
+  bool coated = f != 2 && f != 5 && f != 6 && f < 8;
   gA = texture2D(zfGunS, vGunUV * 4.3);
   gB = texture2D(zfGunS, vGunUV.xy * 15.7 + vec2(0.37, 0.61));
   // long stretches keep their coating, corners that rub lose it

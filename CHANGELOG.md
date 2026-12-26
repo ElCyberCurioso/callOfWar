@@ -5,6 +5,15 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 ## [0.1.0] — Sin publicar (en desarrollo, 2026-12-22)
 
 ### Añadido
+- **Cada acción lleva su tiempo**: cambiar de arma guarda una y saca la otra (en Juego de armas, además, se monta); granadas, habilidades, detonador y
+  rachas ocupan las manos y su efecto llega cuando la mano lo hace ([docs/GAMEPLAY_SIM.md](docs/GAMEPLAY_SIM.md)). Cambia el protocolo: versión 2.
+- **Gestos de racha y habilidad** ([docs/BLENDER.md](docs/BLENDER.md)): tableta, radio, baliza, torreta plegada, detonador, inyector, placa, pulsador y
+  maletín en la mano; gestos propios al trepar y al trabajar en la bomba. Los demás jugadores también los ven.
+- **La mano, en el cargador**: iba a un punto fijo, a 7–15 cm del cargador en las armas largas. Ahora se mide el cargador montado.
+- **Radares por pulsos**: cada pulso marca dónde está cada enemigo; el punto se apaga y en el siguiente aparece en su sitio nuevo.
+- **Menús visuales**: mapas, modos, armas, equipo, rachas y operadores con imagen o esquema, gráficos en estadísticas y arsenal, y el texto secundario
+  plegado. Imágenes nuevas de las rachas, también en la partida.
+- **Cuenta local** (`#/dev/account`, solo en local): cambia nivel, armas, rachas, desafíos y estadísticas del perfil.
 - **Accesorios, equipo, apoyos y muñecos modelados en Blender** ([docs/BLENDER.md](docs/BLENDER.md)): miras, cañones, cargadores, empuñaduras, culatas y
   láseres; granadas, dispositivos y barrera; torreta, drones, cañonero, suministros y bomba; muñecos del campo de tiro. Cada uno se mueve según su función.
 - **Miras de francotirador** rehechas: la lente deja ver a través del tubo, la vista completa funde desde el arma sin salto y la sombra acompaña al giro y

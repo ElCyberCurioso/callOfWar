@@ -5,7 +5,7 @@
 
 export const GAME_NAME = 'ZERO FRONT';
 export const GAME_VERSION = '0.1.0';
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 // ---- Tiempo / simulación ----
 /** Frecuencia del paso fijo de movimiento (cliente y servidor). */

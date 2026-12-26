@@ -2,11 +2,12 @@
  * HUD: vista pura dirigida por datos. El integrador llama `hud.update(frame)` cada frame de render
  * y los métodos de evento (killfeed, hitmarker...) cuando ocurren. Solo se toca el DOM cuando cambian los valores.
  */
+import { drawSweep, type RadarSweep } from './radarSweep';
 import { h, svgEl } from '../dom';
 import { t } from '../../localization';
 import { hudPalette, type CrosshairSettings, type Settings } from '../../settings/model';
 import { renderCrosshair } from './crosshair';
-import { streakIcon } from '../icons';
+import { artImg } from '../components/art';
 import { minimapMatrix } from './minimapView';
 
 export type HudMode = 'full' | 'reduced' | 'limited';
@@ -34,6 +35,8 @@ export interface HudFrame {
   minimap?: {
     self: MinimapPoint; allies: MinimapPoint[]; /** solo detectados legítimamente */ enemies: MinimapPoint[];
     objectives: MinimapObjective[]; markers: MinimapMarker[]; rotating: boolean; jammed?: boolean;
+    /** Último barrido del radar (null si no hay), y la hora actual (performance.now) para apagarlo. */
+    sweep?: RadarSweep | null; now?: number;
   };
   /** Latencia en ms; null = no mostrar (ajuste desactivado o partida local). */
   ping?: number | null;
@@ -46,6 +49,8 @@ export interface KillfeedEntry { killer: string; victim: string; weapon: string;
 export type HitKind = 'normal' | 'headshot' | 'kill';
 
 function setText(el: HTMLElement, v: string): void { if (el.textContent !== v) el.textContent = v; }
+
+export type { RadarSweep } from './radarSweep';
 
 export class Hud {
   readonly root: HTMLElement;
@@ -108,6 +113,7 @@ export class Hud {
     this.base = base; this.w2m = worldToMinimap;
     const a = worldToMinimap(0, 0), b = worldToMinimap(10, 0);
     this.pxPerWorld = Math.hypot(b.u - a.u, b.v - a.v) / 10 || 1;
+    this.warmSweep();
   }
 
   update(f: HudFrame): void {
@@ -163,8 +169,13 @@ export class Hud {
       if (this.cache.get(`sl${i}`) === k) return;
       this.cache.set(`sl${i}`, k);
       el.className = `sslot${sl ? '' : ' empty'}${sl?.ready ? ' ready' : ''}`;
-      el.replaceChildren(h('span', { class: 'key' }, String(i + 3)), sl ? streakIcon(sl.icon, 28) : '', h('i', { class: 'prog', style: `width:${Math.round((sl?.ready ? 1 : sl?.progress ?? 0) * 100)}%` }));
-      if (sl) el.title = sl.name;
+      // La imagen solo se rehace al cambiar de racha: el progreso cambia a menudo y no debe volver a cargarla.
+      if (this.cache.get(`sli${i}`) !== (sl?.id ?? '')) {
+        this.cache.set(`sli${i}`, sl?.id ?? '');
+        el.replaceChildren(h('span', { class: 'key' }, String(i + 3)), sl?.id ? artImg('streaks', sl.id, { eager: true }) : '', h('i', { class: 'prog' }));
+        el.title = sl?.name ?? '';
+      }
+      (el.lastElementChild as HTMLElement).style.width = `${Math.round((sl?.ready ? 1 : sl?.progress ?? 0) * 100)}%`;
     });
     // Mira
     if (this.crosshairCfg) {
@@ -198,6 +209,15 @@ export class Hud {
     if (f.minimap) this.drawMinimap(f.minimap, f.yaw);
   }
 
+  /** Una onda y un punto antes de que haya nada que ver: la primera vez, el navegador prepara cómo pintarlos y se para. */
+  private warmSweep(): void {
+    const g = this.minimapCanvas.getContext('2d');
+    if (!g) return;
+    const S = this.minimapCanvas.width, c = { u: S / 2, v: S / 2 };
+    const s: RadarSweep = { at: 0, ms: 2600, contacts: [{ x: 0, z: 0, yaw: 0 }] };
+    for (const age of [200, 700]) drawSweep(g, s, age, c, 1.1, S, this.pal.enemy, (p) => ({ u: c.u + p.x, v: c.v - p.z }));
+  }
+
   private drawMinimap(m: NonNullable<HudFrame['minimap']>, yaw: number): void {
     const c = this.minimapCanvas, g = c.getContext('2d');
     if (!g || !this.minimapOn) return;
@@ -218,6 +238,7 @@ export class Hud {
     for (const a of m.allies) dot(a, ally, 3);
     for (const en of m.enemies) dot(en, enemy, 3.5);
     for (const mk of m.markers) dot(mk, objective, 4);
+    if (m.sweep) drawSweep(g, m.sweep, (m.now ?? 0) - m.sweep.at, me, sc, S, enemy, pt);
     g.restore();
     // Flecha propia
     g.save(); g.translate(S / 2, S / 2); if (!m.rotating) g.rotate(yaw); g.fillStyle = '#fff'; g.beginPath(); g.moveTo(0, -7); g.lineTo(5, 6); g.lineTo(0, 3); g.lineTo(-5, 6); g.closePath(); g.fill(); g.restore();

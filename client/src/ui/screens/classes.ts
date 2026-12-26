@@ -1,80 +1,134 @@
-import { h, copyText } from '../dom';
+import { h, copyText, fmtNum } from '../dom';
 import { t } from '../../localization';
 import { loadoutErrorText } from '../../localization/content';
 import type { ScreenFactory } from '../app';
-import { bar, confirmDialog, modal, panel, promptDialog, select, sfx, textInput, toast, toggle } from '../components/kit';
-import { ABILITIES, CLASS_BUDGET, DEFAULT_CLASSES, EQUIPMENT, MAX_CLASS_NAME_LEN, MAX_CUSTOM_CLASSES, PERKS, STREAKS, WEAPON_BY_ID, decodeLoadout, encodeLoadout, isUnlocked, sanitizeLoadout, validateLoadout, loadoutCost } from '@zf/shared/content/index';
-import type { AbilityId, ClassLoadout, StreakId, WeaponLoadout } from '@zf/shared/types/content';
-import { activeClass, customClassId, findClass, getCustomClasses, roomUnlocksAll, setCustomClass, unlockCtx, updatePrefs, stateEvents, getPrefs } from '../../core/state';
+import { confirmDialog, modal, panel, promptDialog, sfx, textInput, toast, toggle, type ModalHandle } from '../components/kit';
+import { ABILITIES, ATTACHMENT_BY_ID, CAMOS, CLASS_BUDGET, DEFAULT_CLASSES, EQUIPMENT, MAX_CLASS_NAME_LEN, MAX_CUSTOM_CLASSES, PERKS, STREAKS, WEAPON_BY_ID, decodeLoadout, encodeLoadout, isUnlocked, sanitizeLoadout, validateLoadout, loadoutCost } from '@zf/shared/content/index';
+import type { AbilityId, ClassLoadout, WeaponLoadout } from '@zf/shared/types/content';
+import { customClassId, findClass, getCustomClasses, roomUnlocksAll, setCustomClass, unlockCtx, updatePrefs, getPrefs } from '../../core/state';
 import { buildWeaponConfig, weaponListPanel } from './armory';
+import { artImg } from '../components/art';
+import { budgetBar } from '../components/charts';
+import { itemArt, itemDetail, itemInfo, type ItemKind } from '../components/items';
+import { choiceGrid, emptyArt, keepFocus, screenHead, tip } from '../components/visual';
+import { icon } from '../icons';
 
-function lockedLabel(name: string, ok: boolean, lvl: number): string { return ok ? name : `🔒 ${name} (${lvl})`; }
+type UnlockContext = ReturnType<typeof unlockCtx>;
+type ItemSlot = 'lethal' | 'tactical' | 'ability' | `perk${0 | 1 | 2}` | `streak${0 | 1 | 2}`;
+interface SlotDef { slot: ItemSlot; kind: ItemKind; label: string; value: string | null; nullable: boolean; options: string[] }
 
-/** Editor de una clase. `onChange` se llama con cada modificación (ya saneada contra el presupuesto no; solo validada). */
+/** Las nueve casillas de la clase con lo que admite cada una. */
+function slotDefs(c: ClassLoadout): SlotDef[] {
+  const eq = (type: 'lethal' | 'tactical'): SlotDef => ({ slot: type, kind: 'equipment', label: t(`classes.${type}`), value: c[type], nullable: false, options: EQUIPMENT.filter((e) => e.type === type).map((e) => e.id) });
+  return [
+    eq('lethal'), eq('tactical'), { slot: 'ability', kind: 'ability', label: t('classes.ability'), value: c.ability, nullable: true, options: ABILITIES.map((a) => a.id) },
+    ...([0, 1, 2] as const).map((i): SlotDef => ({ slot: `perk${i}`, kind: 'perk', label: t('classes.perkCat', { n: i + 1 }), value: c.perks[i] ?? null, nullable: true, options: PERKS.filter((p) => p.category === i + 1).map((p) => p.id) })),
+    ...([0, 1, 2] as const).map((i): SlotDef => ({ slot: `streak${i}`, kind: 'streak', label: `${t('classes.streakSlot')} ${i + 3}`, value: c.streaks[i] ?? null, nullable: true, options: STREAKS.map((s) => s.id) })),
+  ];
+}
+function withSlot(c: ClassLoadout, slot: ItemSlot, id: string | null): ClassLoadout {
+  if (slot === 'lethal' || slot === 'tactical') return { ...c, [slot]: id } as ClassLoadout;
+  if (slot === 'ability') return { ...c, ability: id as AbilityId | null };
+  const i = Number(slot.slice(-1)), key = slot.startsWith('perk') ? 'perks' : 'streaks';
+  const list = [...c[key]] as Array<string | null>;
+  list[i] = id;
+  return { ...c, [key]: list } as ClassLoadout;
+}
+
+/** Elegir una pieza: rejilla de imágenes y, al lado, la ficha de la que se está mirando. */
+function openItemPicker(d: SlotDef, ctx: UnlockContext, onPick: (id: string | null) => void): void {
+  let sel = d.value ?? d.options[0] ?? '';
+  const detail = h('div', { class: 'picker-side' });
+  const show = (id: string): void => {
+    const lvl = itemInfo(d.kind, id)?.unlockLevel ?? 0, un = isUnlocked(d.kind, id, ctx);
+    detail.replaceChildren(itemDetail(d.kind, id), ...(un ? [] : [h('p', { class: 'lock' }, icon('lock', 13), t('classes.lockedNote', { n: lvl }))]));
+  };
+  const grid = choiceGrid<string>({
+    label: d.label, value: d.value, cls: 'items', pickLocked: true, onChange: (v) => { sel = v; show(v); }, onPeek: (v) => show(v ?? sel),
+    options: d.options.map((id) => { const it = itemInfo(d.kind, id)!; const un = isUnlocked(d.kind, id, ctx);
+      return { id, label: it.name, art: itemArt(d.kind, id), meta: d.kind === 'streak' ? `${fmtNum(it.cost)} ${t('streaks.points')}` : t('armory.cost', { n: it.cost }), locked: un ? null : t('armory.unlockAt', { n: it.unlockLevel }) }; }),
+  });
+  show(sel);
+  modal(d.label, h('div', { class: 'picker' }, grid, detail), [
+    { label: t('common.cancel'), kind: 'ghost', onClick: (m) => m.close() },
+    ...(d.nullable && d.value ? [{ label: t('classes.takeOff'), onClick: (m: ModalHandle) => { m.close(); onPick(null); } }] : []),
+    { label: t('common.equip'), kind: 'primary', onClick: (m) => { m.close(); if (sel && sel !== d.value) onPick(sel); } },
+  ], { wide: true, leave: true });
+}
+
+/** La clase de un vistazo, sin controles: sala, tarjetas y selector. */
+export function loadoutStrip(c: ClassLoadout): HTMLElement {
+  const small: Node[] = [artImg('equipment', c.lethal, { alt: itemInfo('equipment', c.lethal)?.name ?? '' }), artImg('equipment', c.tactical, { alt: itemInfo('equipment', c.tactical)?.name ?? '' })];
+  if (c.ability) small.push(artImg('abilities', c.ability, { alt: itemInfo('ability', c.ability)?.name ?? '' }));
+  for (const s of c.streaks) if (s) small.push(artImg('streaks', s, { alt: itemInfo('streak', s)?.name ?? '' }));
+  return h('div', { class: 'strip' }, h('div', { class: 'strip-guns' }, artImg('weapons', c.primary.weaponId, { alt: WEAPON_BY_ID[c.primary.weaponId]?.name ?? '' }), artImg('weapons', c.secondary.weaponId, { alt: WEAPON_BY_ID[c.secondary.weaponId]?.name ?? '' })), h('div', { class: 'strip-items' }, small));
+}
+
+/** Editor de una clase, dibujado como un equipamiento. `onChange` se llama con cada modificación (solo validada). */
 export function buildClassEditor(initial: ClassLoadout, onChange: (c: ClassLoadout) => void, readOnly = false): HTMLElement {
   let c: ClassLoadout = structuredClone(initial);
   let unlockAll = false;
-  const root = h('div', { class: 'col' });
+  const root = h('div', { class: 'stack' });
   const commit = (n: ClassLoadout): void => { c = n; onChange(c); render(); };
 
   const pickWeapon = (slot: 'primary' | 'secondary'): void => {
     // Borrador propio: cancelar no debe dejar los accesorios elegidos en la clase.
     let wl: WeaponLoadout = c[slot];
-    const host = h('div', { class: 'split', style: 'grid-template-columns:240px 1fr' });
+    const list = h('div', { class: 'panel wlist-host' }), cfg = h('div');
     const draw = (): void => {
-      host.replaceChildren(
-        weaponListPanel(wl.weaponId, (id) => { wl = id === c[slot].weaponId ? c[slot] : { weaponId: id, attachments: [], camo: c[slot].camo }; draw(); }, (id) => WEAPON_BY_ID[id]?.slot === slot),
-        buildWeaponConfig({ weaponId: wl.weaponId, loadout: wl, onChange: (n) => { wl = n; } }));
+      const top = list.scrollTop;
+      keepFocus(list, () => list.replaceChildren(weaponListPanel(wl.weaponId, (id) => { wl = id === c[slot].weaponId ? c[slot] : { weaponId: id, attachments: [], camo: c[slot].camo }; draw(); }, (id) => WEAPON_BY_ID[id]?.slot === slot)));
+      list.scrollTop = top;
+      cfg.replaceChildren(buildWeaponConfig({ weaponId: wl.weaponId, loadout: wl, onChange: (n) => { wl = n; } }));
     };
     draw();
-    modal(t(`slotkind.${slot}`), host, [
+    modal(t(`slotkind.${slot}`), h('div', { class: 'arsenal in-modal' }, list, cfg), [
       { label: t('common.cancel'), kind: 'ghost', onClick: (m) => m.close() },
-      { label: t('classes.useWeapon'), kind: 'primary', onClick: (m) => {
-        commit({ ...c, [slot]: wl });
-        m.close();
-      } },
-    ], { wide: true });
+      { label: t('classes.useWeapon'), kind: 'primary', onClick: (m) => { commit({ ...c, [slot]: wl }); m.close(); } },
+    ], { wide: true, leave: true });
+    list.querySelector<HTMLElement>('.sel')?.scrollIntoView({ block: 'nearest' });
   };
 
   function render(): void {
     const ctx = unlockCtx(unlockAll);
     const v = validateLoadout(c, ctx);
     const cost = loadoutCost(c);
-    const dis = readOnly;
-    const eq = (type: 'lethal' | 'tactical'): HTMLSelectElement => {
-      const s = select<string>(c[type], EQUIPMENT.filter((e) => e.type === type).map((e) => [e.id, lockedLabel(e.name, isUnlocked('equipment', e.id, ctx), e.unlockLevel)] as [string, string]), (id) => commit({ ...c, [type]: id } as ClassLoadout));
-      s.disabled = dis; return s;
+    const defs = slotDefs(c);
+    const spent = (kind: ItemKind): number => defs.reduce((s, d) => s + (d.kind === kind && d.value ? itemInfo(kind, d.value)?.cost ?? 0 : 0), 0);
+    const guns = Math.max(0, cost - spent('equipment') - spent('perk') - spent('ability'));
+    const tile = (d: SlotDef): HTMLElement => {
+      const it = d.value ? itemInfo(d.kind, d.value) : undefined;
+      const locked = !!d.value && !isUnlocked(d.kind, d.value, ctx);
+      const b = h('button', { type: 'button', class: `tile k-${d.kind}${it ? '' : ' none'}`, 'data-slot': d.slot, 'data-key': d.slot, 'data-value': d.value ?? '', 'aria-label': `${d.label}: ${it?.name ?? t('classes.none')}`, title: d.label },
+        h('span', { class: 'tile-art' }, it ? itemArt(d.kind, d.value as string) : icon('plus', 26)),
+        h('span', { class: 'tile-name' }, it?.name ?? (readOnly ? t('classes.emptySlot') : d.label)),
+        locked ? h('span', { class: 'lock' }, icon('lock', 12), it?.unlockLevel) : null);
+      b.addEventListener('click', () => {
+        sfx('ui_click');
+        if (!readOnly) openItemPicker(d, ctx, (id) => commit(withSlot(c, d.slot, id)));
+        else if (it) modal(it.name, itemDetail(d.kind, d.value as string), [], { leave: true });
+      });
+      return b;
     };
-    const perkSel = (i: 0 | 1 | 2): HTMLSelectElement => {
-      const opts: Array<[string, string]> = [['', t('classes.none')], ...PERKS.filter((p) => p.category === i + 1).map((p) => [p.id, lockedLabel(p.name, isUnlocked('perk', p.id, ctx), p.unlockLevel)] as [string, string])];
-      const s = select<string>(c.perks[i] ?? '', opts, (id) => { const perks = [...c.perks] as ClassLoadout['perks']; perks[i] = id || null; commit({ ...c, perks }); });
-      s.disabled = dis; return s;
-    };
-    const streakSel = (i: 0 | 1 | 2): HTMLSelectElement => {
-      const opts: Array<[string, string]> = [['', t('classes.none')], ...STREAKS.map((s) => [s.id, lockedLabel(`${s.name} · ${s.cost}`, isUnlocked('streak', s.id, ctx), s.unlockLevel)] as [string, string])];
-      const s = select<string>(c.streaks[i] ?? '', opts, (id) => { const streaks = [...c.streaks] as ClassLoadout['streaks']; streaks[i] = (id || null) as StreakId | null; commit({ ...c, streaks }); });
-      s.disabled = dis; return s;
-    };
-    const abilitySel = select<string>(c.ability ?? '', [['', t('classes.none')], ...ABILITIES.map((a) => [a.id, lockedLabel(a.name, isUnlocked('ability', a.id, ctx), a.unlockLevel)] as [string, string])], (id) => commit({ ...c, ability: (id || null) as AbilityId | null }));
-    abilitySel.disabled = dis;
     const wcard = (slot: 'primary' | 'secondary'): HTMLElement => {
       const wl = c[slot]; const w = WEAPON_BY_ID[wl.weaponId];
-      return h('div', { class: 'card' }, h('div', { class: 'field-label' }, t(`slotkind.${slot}`)), h('div', { class: 't' }, w?.name ?? '?'),
-        h('div', { class: 'd' }, `${wl.attachments.length} ${t('classes.attachments')} · ${wl.camo}`),
-        dis ? null : h('button', { class: 'btn small', onclick: () => pickWeapon(slot) }, t('classes.change')));
+      const camo = CAMOS.find((x) => x.id === wl.camo);
+      return h('div', { class: `card gun-card ${slot}` }, h('div', { class: 'row between' }, h('div', { class: 'field-label' }, t(`slotkind.${slot}`)), camo ? h('span', { class: 'camo-dot', title: `${t('armory.camo')}: ${camo.name}`, style: `background:linear-gradient(135deg,${camo.colors.join(',')})` }) : null),
+        artImg('weapons', wl.weaponId),
+        h('div', { class: 'row between' }, h('div', { class: 't' }, w?.name ?? '?'), readOnly ? null : h('button', { class: 'btn small', 'data-key': `w-${slot}`, onclick: () => pickWeapon(slot) }, t('classes.change'))),
+        h('div', { class: 'att-row' }, wl.attachments.length ? wl.attachments.map((id) => h('span', { title: ATTACHMENT_BY_ID[id]?.name ?? id }, artImg('attachments', id, { alt: ATTACHMENT_BY_ID[id]?.name ?? id }))) : h('span', { class: 'muted none' }, t('compare.noAtt'))));
     };
     const nameInput = textInput(c.name, (val) => { c = { ...c, name: val.slice(0, MAX_CLASS_NAME_LEN) }; onChange(c); }, { max: MAX_CLASS_NAME_LEN });
-    nameInput.disabled = dis;
-    root.replaceChildren(
-      panel(t('classes.name'), nameInput),
-      panel(t('classes.budget', { cost, max: CLASS_BUDGET }), bar(cost / CLASS_BUDGET, cost > CLASS_BUDGET ? 'bad' : ''),
-        v.errors.length ? h('ul', { class: 'field-error' }, v.errors.map((e) => h('li', null, loadoutErrorText(e)))) : h('div', { class: 'ready' }, '✔ ' + t('classes.valid')),
-        h('div', { style: 'margin-top:8px' }, toggle(unlockAll, (x) => { unlockAll = x; render(); }, t('classes.previewUnlockAll')))),
-      h('div', { class: 'grid cols-2' }, wcard('primary'), wcard('secondary')),
-      panel(t('classes.equipment'), h('div', { class: 'grid cols-2' }, h('label', { class: 'field' }, h('span', null, t('classes.lethal')), eq('lethal')), h('label', { class: 'field' }, h('span', null, t('classes.tactical')), eq('tactical')))),
-      panel(t('classes.perks'), h('div', { class: 'grid cols-3' }, ([0, 1, 2] as const).map((i) => h('label', { class: 'field' }, h('span', null, t('classes.perkCat', { n: i + 1 })), perkSel(i))))),
-      panel(t('classes.ability'), abilitySel),
-      panel(t('classes.streaks'), h('div', { class: 'grid cols-3' }, ([0, 1, 2] as const).map((i) => h('label', { class: 'field' }, h('span', null, `${t('classes.streakSlot')} ${i + 3}`), streakSel(i))))));
+    nameInput.disabled = readOnly; nameInput.dataset.key = 'name'; nameInput.setAttribute('aria-label', t('classes.name'));
+    const group = (label: string, l: SlotDef[]): HTMLElement => h('section', { class: 'panel tiles-panel' }, h('h3', { class: 'panel-title' }, label), h('div', { class: 'tiles' }, l.map(tile)));
+    const all = toggle(unlockAll, (x) => { unlockAll = x; render(); }, t('classes.previewUnlockAll'));
+    keepFocus(root, () => root.replaceChildren(
+      h('div', { class: 'class-top' }, panel(t('classes.name'), nameInput),
+        h('section', { class: 'panel' }, h('h3', { class: 'panel-title' }, t('classes.budget', { cost, max: CLASS_BUDGET }), tip(t('classes.budgetHelp', { n: CLASS_BUDGET })), v.errors.length ? null : h('span', { class: 'ready', style: 'margin-left:auto' }, icon('check', 14), ' ', t('classes.valid'))),
+          budgetBar([{ label: t('classes.guns'), n: guns, cls: 'b-w' }, { label: t('classes.equipment'), n: spent('equipment'), cls: 'b-e' }, { label: t('classes.perks'), n: spent('perk'), cls: 'b-p' }, { label: t('classes.ability'), n: spent('ability'), cls: 'b-a' }], CLASS_BUDGET, t('classes.budget', { cost, max: CLASS_BUDGET })),
+          v.errors.length ? h('ul', { class: 'field-error' }, v.errors.map((e) => h('li', null, loadoutErrorText(e)))) : null, h('div', { style: 'margin-top:10px' }, all))),
+      h('div', { class: 'gun-cards' }, wcard('primary'), wcard('secondary')),
+      h('div', { class: 'grid tile-groups' }, group(t('classes.equipment'), defs.slice(0, 3)), group(t('classes.perks'), defs.slice(3, 6)), group(t('classes.streaks'), defs.slice(6)))));
   }
   render();
   return root;
@@ -84,10 +138,10 @@ export function buildClassEditor(initial: ClassLoadout, onChange: (c: ClassLoado
 export function buildClassPicker(o: { onSelect: (c: ClassLoadout) => void; unlockAll?: boolean }): HTMLElement {
   const list = [...getCustomClasses().filter((x): x is ClassLoadout => x !== null), ...DEFAULT_CLASSES];
   const ctx = unlockCtx(o.unlockAll ?? roomUnlocksAll());
-  return h('div', { class: 'cards' }, list.map((c) => {
+  return h('div', { class: 'cards pick-classes' }, list.map((c) => {
     const ok = validateLoadout(c, ctx).ok;
     const san = ok ? c : sanitizeLoadout(c, ctx);
-    const b = h('button', { class: `card${getPrefs().activeClass === c.id ? ' sel' : ''}` }, h('span', { class: 't' }, c.name), h('span', { class: 'd' }, `${WEAPON_BY_ID[san.primary.weaponId]?.name} / ${WEAPON_BY_ID[san.secondary.weaponId]?.name}`), ok ? null : h('span', { class: 'd' }, t('classes.adjusted')));
+    const b = h('button', { class: `card pick-class${getPrefs().activeClass === c.id ? ' sel' : ''}` }, h('span', { class: 't' }, c.name), loadoutStrip(san), h('span', { class: 'd' }, `${WEAPON_BY_ID[san.primary.weaponId]?.name} / ${WEAPON_BY_ID[san.secondary.weaponId]?.name}`), ok ? null : h('span', { class: 'd' }, t('classes.adjusted')));
     b.addEventListener('click', () => { sfx('ui_click'); o.onSelect(san); });
     return b;
   }));
@@ -99,20 +153,17 @@ const screen: ScreenFactory = ({ route, router }) => {
   const edHost = h('div');
   const drawList = (): void => {
     const slots = getCustomClasses();
-    listHost.replaceChildren(
-      h('div', { class: 'field-label' }, t('classes.custom')),
-      ...slots.map((c, i) => {
-        const id = customClassId(i);
-        const b = h('button', { class: `card${selId === id ? ' sel' : ''}` }, h('span', { class: 't' }, `${i + 1}. ${c ? c.name : t('classes.empty')}`), c ? h('span', { class: 'd' }, `${WEAPON_BY_ID[c.primary.weaponId]?.name ?? ''}`) : null, getPrefs().activeClass === id ? h('span', { class: 'lockbadge' }, '★') : null);
-        b.addEventListener('click', () => { sfx('ui_click'); selId = id; router.replace(`/classes/${id}`); drawList(); drawEditor(); });
-        return b;
-      }),
-      h('div', { class: 'field-label' }, t('classes.defaults')),
-      ...DEFAULT_CLASSES.map((c) => {
-        const b = h('button', { class: `card${selId === c.id ? ' sel' : ''}` }, h('span', { class: 't' }, c.name), getPrefs().activeClass === c.id ? h('span', { class: 'lockbadge' }, '★') : null);
-        b.addEventListener('click', () => { sfx('ui_click'); selId = c.id; router.replace(`/classes/${c.id}`); drawList(); drawEditor(); });
-        return b;
-      }));
+    const active = getPrefs().activeClass;
+    const item = (id: string, label: string, c: ClassLoadout | null): HTMLElement => {
+      const b = h('button', { class: `card class-item${selId === id ? ' sel' : ''}${c ? '' : ' vacant'}`, 'data-key': id, 'aria-pressed': String(selId === id) },
+        h('span', { class: 't' }, label), active === id ? h('span', { class: 'active-tag', title: t('classes.activeTag') }, icon('star', 14), h('span', { class: 'sr' }, t('classes.activeTag'))) : null,
+        c ? [artImg('weapons', c.primary.weaponId), h('span', { class: 'd' }, WEAPON_BY_ID[c.primary.weaponId]?.name ?? '')] : null);
+      b.addEventListener('click', () => { sfx('ui_click'); selId = id; router.replace(`/classes/${id}`); drawList(); drawEditor(); });
+      return b;
+    };
+    keepFocus(listHost, () => listHost.replaceChildren(
+      h('div', { class: 'field-label' }, t('classes.custom')), h('div', { class: 'class-items' }, slots.map((c, i) => item(customClassId(i), `${i + 1}. ${c ? c.name : t('classes.empty')}`, c))),
+      h('div', { class: 'field-label' }, t('classes.defaults')), h('div', { class: 'class-items' }, DEFAULT_CLASSES.map((c) => item(c.id, c.name, c)))));
   };
 
   const drawEditor = (): void => {
@@ -138,9 +189,9 @@ const screen: ScreenFactory = ({ route, router }) => {
     };
     if (!existing && !isCustom) { edHost.replaceChildren(panel(null, t('classes.notFound'))); return; }
     if (!existing) {
-      edHost.replaceChildren(panel(t('classes.empty'), h('div', { class: 'row' },
+      edHost.replaceChildren(h('div', { class: 'panel' }, emptyArt('classes_used', t('classes.emptyText'), h('div', { class: 'row' },
         h('button', { class: 'btn primary', onclick: () => { copyToCustom(DEFAULT_CLASSES[0] as ClassLoadout, idx); drawList(); drawEditor(); } }, t('classes.create')),
-        h('button', { class: 'btn', onclick: () => void importCode() }, t('classes.import')))));
+        h('button', { class: 'btn', onclick: () => void importCode() }, t('classes.import'))))));
       return;
     }
     // El editor guarda sin redibujar los botones: duplicar y copiar el código parten de lo último editado.
@@ -156,11 +207,7 @@ const screen: ScreenFactory = ({ route, router }) => {
     edHost.replaceChildren(actions, buildClassEditor(existing, (n) => { if (isCustom) { edited = { ...n, id: customClassId(idx) }; setCustomClass(idx, edited); drawList(); } }, !isCustom));
   };
   drawList(); drawEditor();
-  const off = stateEvents.on('classes', () => undefined);
-  void activeClass;
-  const el = h('div', null,
-    h('div', { class: 'screen-head' }, h('button', { class: 'back', onclick: () => router.navigate('/') }, '← ' + t('common.back')), h('h1', null, t('menu.classes'))),
-    h('div', { class: 'split' }, panel(null, listHost), edHost));
-  return { el, dispose: off };
+    const el = h('div', null, screenHead(t('menu.classes'), () => router.navigate('/')), h('div', { class: 'classes-split' }, h('div', { class: 'panel col' }, listHost), edHost));
+  return { el };
 };
 export default screen;

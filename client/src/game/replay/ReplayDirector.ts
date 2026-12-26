@@ -209,6 +209,7 @@ export class ReplayDirector {
     s.airborne = (p.flags & PF.AIR) !== 0;
     s.ads = (p.flags & PF.ADS) !== 0;
     s.reloading = (p.flags & PF.RELOAD) !== 0;
+    s.flags = p.flags;
     s.alive = !a.dead;
     s.height = p.stance === 0 ? 1.8 : p.stance === 1 ? 1.2 : 0.6;
     a.victim.update(dtMs, s);

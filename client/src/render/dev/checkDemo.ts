@@ -220,7 +220,7 @@ class CheckRig {
     cam.maxZ = 600;
     cam.fov = horizontalFovToVerticalRad(gfx.fov);
     const map = mapId ? await loadMap(mapId) : null;
-    await Promise.all([assets.loadScans([...(map ? mapScans(map) : []), ...CLOTH_SCANS]), assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props']), assets.loadModels(['accesorios', 'equipo', 'rachas', 'dianas'], undefined, entityMaps(gfx))]);
+    await Promise.all([assets.loadScans([...(map ? mapScans(map) : []), ...CLOTH_SCANS]), assets.loadModels(['soldier', 'rifle', 'arms', 'fpanim', 'props']), assets.loadModels(['accesorios', 'equipo', 'rachas', 'dianas', 'manos'], undefined, entityMaps(gfx))]);
     const visual = map ? buildMapVisual(scene, map, gfx, assets) : null;
     this.ge.setScene(scene, cam);
     this.stage = { scene, assets, cam, gfx, map, visual, vm: null, avatars: [] };

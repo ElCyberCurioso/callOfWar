@@ -3,7 +3,7 @@
 export type RouteName =
   | 'home' | 'play' | 'room' | 'training' | 'range' | 'classes' | 'class' | 'armory' | 'weapon'
   | 'operators' | 'streaks' | 'challenges' | 'profile' | 'stats' | 'leaderboard' | 'settings'
-  | 'credits' | 'game' | 'friends' | 'tournament' | 'notfound';
+  | 'credits' | 'game' | 'friends' | 'tournament' | 'devAccount' | 'notfound';
 
 export interface Route {
   name: RouteName;
@@ -20,7 +20,7 @@ const PATTERNS: Pattern[] = [
   ['classes', 'classes'], ['class', 'classes/:id'], ['armory', 'armory'], ['weapon', 'armory/:weaponId'],
   ['operators', 'operators'], ['streaks', 'streaks'], ['challenges', 'challenges'], ['profile', 'profile'],
   ['stats', 'stats'], ['leaderboard', 'leaderboard'], ['settings', 'settings/:tab?'], ['credits', 'credits'],
-  ['game', 'game'], ['friends', 'friends'], ['tournament', 'tournament/:code?'],
+  ['game', 'game'], ['friends', 'friends'], ['tournament', 'tournament/:code?'], ['devAccount', 'dev/account'],
 ].map(([name, p]) => ({ name: name as RouteName, segs: (p as string).split('/').filter(Boolean) }));
 
 function safeDecode(s: string): string {

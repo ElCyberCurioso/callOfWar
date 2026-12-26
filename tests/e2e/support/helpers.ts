@@ -156,6 +156,13 @@ export async function lockPointer(page: Page): Promise<void> {
 
 export interface TrainingOpts { map?: string; mode?: string; bots?: number; difficulty?: string }
 
+/** Elige una tarjeta de un grupo de opciones con imagen (mapa, modo) por su id. */
+export async function choose(page: Page, group: string, value: string): Promise<void> {
+  const card = page.getByRole('radiogroup', { name: group, exact: true }).locator(`[role="radio"][data-value="${value}"]`);
+  await card.click();
+  await expect(card).toHaveAttribute('aria-checked', 'true');
+}
+
 /** Entrenamiento desde la UI real (#/training). Devuelve con la partida ya montada y el HUD visible. */
 export async function startTraining(page: Page, name: string, o: TrainingOpts = {}): Promise<void> {
   await page.goto('./#/training');
@@ -165,8 +172,8 @@ export async function startTraining(page: Page, name: string, o: TrainingOpts = 
   }
   const start = page.getByRole('button', { name: 'Comenzar entrenamiento' });
   await expect(start).toBeVisible();
-  if (o.map) await page.locator('select').first().selectOption({ value: o.map });
-  if (o.mode) await page.locator('select').nth(1).selectOption({ value: o.mode });
+  if (o.map) await choose(page, 'Mapa', o.map);
+  if (o.mode) await choose(page, 'Modo', o.mode);
   const bots = o.bots ?? 0;
   const botsInput = page.getByLabel('Bots', { exact: true });
   await botsInput.fill(String(bots));
@@ -190,8 +197,8 @@ export async function createRoomUi(page: Page, name: string, o: { password?: str
   await expect(page.locator('.tabs .on')).toHaveText('Crear sala privada');
   if (o.roomName) await page.getByLabel('Nombre de la sala').fill(o.roomName);
   if (o.password) await page.getByLabel('Contraseña').fill(o.password);
-  if (o.map) await page.getByLabel('Mapa').selectOption({ value: o.map });
-  if (o.mode) await page.getByLabel('Modo').selectOption({ value: o.mode });
+  if (o.map) await choose(page, 'Mapa', o.map);
+  if (o.mode) await choose(page, 'Modo', o.mode);
   await page.getByRole('button', { name: 'Crear sala' }).click();
   await expect(page).toHaveURL(/#\/room\/[A-Z0-9]+/, { timeout: 15_000 });
   const code = /#\/room\/([A-Z0-9]+)/.exec(page.url())?.[1] ?? '';
