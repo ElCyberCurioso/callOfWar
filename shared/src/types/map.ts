@@ -27,7 +27,9 @@ export type MaterialPattern =
   | 'dirt'
   | 'rust'
   | 'panel'
-  | 'asphalt';
+  | 'asphalt'
+  /** Fachada con ventanas: `emissive` solo enciende algunas. */
+  | 'windows';
 
 export interface MaterialDef {
   /** Color base hex. */

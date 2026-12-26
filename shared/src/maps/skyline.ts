@@ -39,8 +39,9 @@ const MATERIALS = palette({
   neon_blue: glow('#2fa8ff', 2.6),
   neon_pink: glow('#ff3fa8', 2.6),
   billboard: glow('#ff5ab8', 1.6, '#401030', 'panel'),
-  windows_lit: glow('#ffcf8a', 0.9, '#2a2418', 'panel'),
-  windows_cool: glow('#8fd0ff', 0.8, '#142030', 'panel'),
+  // 24 vanos de 2 m y 12 plantas de 4 m por repetición: las torres del decorado miden un número par de metros
+  windows_lit: { ...glow('#ffc27a', 1.3, '#454046', 'windows', 48), roughness: 0.9 },
+  windows_cool: { ...glow('#a9d4ff', 1.05, '#37414f', 'windows', 48), roughness: 0.9 },
   street: mat('#15171b', 'asphalt', { tile: 8 }),
   car_lights: glow('#ffb35a', 2.5),
   backdrop: mat('#1c222c', 'panel', { tile: 6, surface: 'concrete' }),

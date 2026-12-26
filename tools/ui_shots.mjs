@@ -21,7 +21,7 @@ const only = ids ? ids.split(',') : null;
 const FAR = [0, -50, 0, 0]; // cada puesto de la lista lleva un operador distinto: así se salta
 const MAPS = {
   foundry: { pos: [-0.6, 2, -11.6], yaw: 2, pitch: 2, zoom: 0.9, avatars: [[-3, 0, -6.8, -0.7], [2.0, 0, -7.6, 0.2]] },
-  skyline: { pos: [13, 6.8, -13], yaw: -42, pitch: -21, zoom: 0.76, avatars: [[7, 0, -7, -0.7], [3, 0, -3, -0.6]] },
+  skyline: { pos: [13, 5.2, -13], yaw: -42, pitch: -8, zoom: 0.8, avatars: [[7, 0, -7, -0.7], [3, 0, -3, -0.6]] },
   whiteout: { pos: [7.6, 1.7, -15.2], yaw: -25, pitch: 7, zoom: 0.9, avatars: [FAR, [5, 0, -9.6, -0.5], FAR, FAR, [7, 0, -11.9, -0.45], [2.2, 0, -11.4, -0.2]] },
   terminal09: { pos: [-18, 5.6, 0], yaw: 90, pitch: -12, zoom: 0.85, avatars: [[-11.6, 1.1, 2.3, 1.7], [-11.9, 1.1, -2, 1.5], [3, 1.1, -1.5, -1.6]] },
   mirage: { pos: [-31, 5.5, -30], yaw: 44, pitch: -5, zoom: 0.8, avatars: [FAR, FAR, [-24.4, 0, -21.4, 0.9], FAR, [-19.5, 0, -21.5, 0.6]] },

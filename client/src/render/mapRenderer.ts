@@ -39,7 +39,7 @@ import type { Vec3 } from '@zf/shared/types/math';
 import { PATTERN_SCAN, SCANS, hexColor, type AssetManager, type ScanId } from '../engine/assets';
 import { maxMapLights, useCheapMaterials, type GraphicsSettings } from '../engine/graphicsSettings';
 import { sceneLook } from '../engine/sceneLook';
-import { DEFAULT_TILE_METERS, generateSurface, heightToNormalCanvas, type SurfacePattern } from '../engine/proceduralTextures';
+import { DEFAULT_TILE_METERS, WINDOWS_LIT, generateSurface, heightToNormalCanvas, type SurfacePattern } from '../engine/proceduralTextures';
 import { GeoBatch } from './geo';
 import { SkyGradient, createSky, resolveSunDirection, type SkyHandle } from './sky';
 import { addClusteredLight, addGlowMesh, getLightCluster, getSceneGlowLayer, setGroundSampler, setSceneGlowLayer, setSceneShadowGenerator } from './sceneRegistry';
@@ -193,7 +193,7 @@ export function* lightVolumeOf(map: MapDef): Steps<LightVolume> {
       min: b.min,
       max: b.max,
       color: lin(liftAlbedo(hexColor(def.albedo).toLinearSpace())),
-      emissive: def.emissive ? lin(hexColor(def.emissive).scale((def.emissiveIntensity ?? 1) * 0.8)) : null,
+      emissive: def.emissive ? lin(hexColor(def.emissive).scale((def.emissiveIntensity ?? 1) * 0.8 * (def.pattern === 'windows' ? WINDOWS_LIT : 1))) : null,
     });
   }
   const amb = hexColor(theme.ambientColor);

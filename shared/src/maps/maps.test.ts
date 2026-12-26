@@ -19,6 +19,24 @@ async function get(id: string): Promise<MapDef> {
   return m;
 }
 
+describe('fachadas con ventanas', () => {
+  it('ninguna torre corta una ventana por la mitad en sus esquinas', async () => {
+    let towers = 0;
+    for (const id of ALL_IDS) {
+      const m = await get(id);
+      for (const b of m.boxes) {
+        const def = m.materials[b.material];
+        if (def?.pattern !== 'windows') continue;
+        towers++;
+        expect(def.emissive, b.material).toBeTruthy();
+        const bay = (def.tile ?? 48) / 24; // vanos por repetición: BAYS en proceduralTextures.ts
+        for (const c of [b.min.x, b.max.x, b.min.z, b.max.z]) expect(Math.abs(c / bay - Math.round(c / bay)), `${id} ${c}`).toBeLessThan(1e-6);
+      }
+    }
+    expect(towers).toBeGreaterThan(0);
+  });
+});
+
 describe('catálogo de mapas', () => {
   it('ids únicos y seis mapas multijugador', () => {
     expect(new Set(MP_IDS).size).toBe(6);

@@ -40,6 +40,7 @@ export function surfaceForPattern(pattern: MaterialPattern): SurfaceType {
     case 'concrete':
     case 'brick':
     case 'asphalt':
+    case 'windows':
       return 'concrete';
   }
 }
@@ -88,8 +89,8 @@ export function mat(albedo: string, pattern: MaterialPattern, o: Partial<Materia
 }
 
 /** Material emisivo (lámparas, pantallas, metal fundido...). Superficie por defecto: metal. */
-export function glow(color: string, intensity = 1.5, albedo = color, pattern: MaterialPattern = 'plain'): MaterialSpec {
-  return mat(albedo, pattern, { emissive: color, emissiveIntensity: intensity, roughness: 0.4, metallic: 0, surface: 'metal' });
+export function glow(color: string, intensity = 1.5, albedo = color, pattern: MaterialPattern = 'plain', tile?: number): MaterialSpec {
+  return mat(albedo, pattern, { emissive: color, emissiveIntensity: intensity, roughness: 0.4, metallic: 0, surface: 'metal', ...(tile !== undefined ? { tile } : {}) });
 }
 
 /**

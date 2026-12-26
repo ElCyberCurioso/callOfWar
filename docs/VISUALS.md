@@ -29,6 +29,9 @@ AO/rugosidad/metal. El color del mapa tiñe el escaneo y su `roughness` fija la 
 Una superficie metálica maciza (`metallic ≥ 0,65`) conserva su valor en toda la superficie. Los datos exactos de cada
 escaneo están en `client/src/engine/scans.generated.ts`, que escribe `tools/textures/prepare.py`.
 
+`windows` no usa escaneo: es la fachada de los edificios lejanos (24 vanos × 12 plantas por mosaico). Su `emissive` solo enciende algunas
+ventanas (`generateWindowLights`), así que a la luz del mapa cuenta por su media, no por la cara entera. Las esquinas deben caer entre dos vanos.
+
 **Mapas normales: XY = +pendiente (+dh/du, +dh/dv).** La base tangente de Babylon sale negada en una escena zurda con los
 valores por defecto; con un mapa GL normal las juntas del ladrillo sobresalen. No usar `invertNormalMapX/Y`: arregla la luz pero
 invierte el parallax.

@@ -25,6 +25,7 @@ export type SurfacePattern =
   | 'rust'
   | 'panel'
   | 'asphalt'
+  | 'windows'
   | 'noise'
   | 'grunge'
   | 'fabric'
@@ -87,6 +88,7 @@ export const DEFAULT_TILE_METERS: Record<SurfacePattern, number> = {
   rust: 3,
   panel: 2.5,
   asphalt: 4,
+  windows: 48,
   noise: 2,
   grunge: 2,
   fabric: 0.25,
@@ -230,6 +232,55 @@ function hexToRgb(hex: string): [number, number, number] {
 // ---------------------------------------------------------------------------------------------
 // Surface patterns
 // ---------------------------------------------------------------------------------------------
+
+/** Facade seen from afar: bays × floors of one repeat of 'windows'. */
+const BAYS = 24;
+const FLOORS = 12;
+/** Average light of the facade against that of a lit window (what reaches the rest of the map). */
+export const WINDOWS_LIT = 0.02;
+
+/** Where (u, v) falls in its window: 0..1 across and up; `inside` is 0 on the wall and 1 on the glass. */
+function windowAt(u: number, v: number): { bay: number; floor: number; x: number; y: number; inside: number } {
+  const a = u * BAYS;
+  const b = v * FLOORS;
+  const bay = Math.floor(a) % BAYS;
+  const floor = Math.floor(b) % FLOORS;
+  const x = (a - Math.floor(a) - 0.14) / 0.72;
+  const y = (b - Math.floor(b) - 0.24) / 0.6;
+  const inside = smoothstep(0, 0.07, Math.min(x, 1 - x)) * smoothstep(0, 0.05, Math.min(y, 1 - y));
+  return { bay, floor, x, y, inside };
+}
+
+/** How bright a window is (0 = off). Offices light up in runs along a floor; a few floors stay dark. */
+function windowLight(bay: number, floor: number, seed: number): number {
+  const busy = hash2(floor, 3, seed); // how much of the floor is still at work
+  const run = hash2(Math.floor((bay + floor * 5) / 3), floor, seed + 1);
+  const own = hash2(bay, floor, seed + 2);
+  const on = busy < 0.25 ? own < 0.05 : run < busy * 0.55 ? own < 0.9 : own < 0.1;
+  return on ? 0.3 + 0.7 * hash2(bay, floor, seed + 4) ** 1.5 : 0;
+}
+
+/** Light of the 'windows' facade, already in its colour: black wall and lit panes. Same grid as `generateSurface`. */
+export function generateWindowLights(size: number, color: string, seed = 1337): HTMLCanvasElement {
+  const pb = new PixelBuf(size);
+  const [r, g, b] = hexToRgb(color);
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const w = windowAt(x / size, 1 - (y + 0.5) / size);
+      const k = w.inside > 0 ? windowLight(w.bay, w.floor, seed) : 0;
+      if (k <= 0) {
+        pb.grey(y * size + x, 0);
+        continue;
+      }
+      // ceiling lamps: brighter above; some blinds half down
+      const blind = hash2(w.bay, w.floor, seed + 5);
+      const shut = blind > 0.6 && w.y > 1.55 - blind ? 0.45 : 1;
+      const l = k * w.inside * shut * (0.55 + 0.45 * smoothstep(0.1, 0.95, w.y));
+      const white = 0.25 * hash2(w.bay, w.floor, seed + 6);
+      pb.set(y * size + x, l * (r + (1 - r) * white), l * (g + (1 - g) * white), l * (b + (1 - b) * white));
+    }
+  return pb.toCanvas();
+}
 
 export function generateSurface(pattern: SurfacePattern, size: number, seed = 1337): SurfaceTextureData {
   const pb = new PixelBuf(size);
@@ -567,6 +618,20 @@ export function generateSurface(pattern: SurfacePattern, size: number, seed = 13
           rivet(pb, px * step + step - 8, py * step + 8, 2.2);
           rivet(pb, px * step + 8, py * step + step - 8, 2.2);
           rivet(pb, px * step + step - 8, py * step + step - 8, 2.2);
+        }
+      break;
+    }
+    case 'windows': {
+      for (let y = 0; y < n; y++)
+        for (let x = 0; x < n; x++) {
+          const i = y * n + x;
+          const v = 1 - (y + 0.5) * inv;
+          const w = windowAt(x * inv, v);
+          const slab = smoothstep(0.02, 0.05, Math.min(v * FLOORS - Math.floor(v * FLOORS), 1 - (v * FLOORS - Math.floor(v * FLOORS))));
+          const wall = (0.72 + 0.2 * fbm(x * inv, y * inv, 6, 4, seed)) * (0.75 + 0.25 * slab);
+          const glass = 0.2 + 0.12 * hash2(w.bay, w.floor, seed + 7);
+          pb.grey(i, wall + (glass - wall) * w.inside);
+          pb.height[i] = 0.25 * (1 - w.inside);
         }
       break;
     }

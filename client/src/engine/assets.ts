@@ -28,6 +28,7 @@ import {
   generateCamo,
   generateSprite,
   generateSurface,
+  generateWindowLights,
   hashString,
   heightToNormalCanvas,
   type SpriteKind,
@@ -217,6 +218,18 @@ export class AssetManager {
       ntex.anisotropicFilteringLevel = tex.anisotropicFilteringLevel;
       this.putTexture(nkey, ntex, 'global');
     }
+    return tex;
+  }
+
+  /** Lit panes of the 'windows' facade in one colour; `level` is their brightness. */
+  private windowLights(color: string, level: number): BaseTexture {
+    const key = `lights:${color}:${level}:${this.surfaceSize}`;
+    const hit = this.textures.get(key);
+    if (hit) return hit.value;
+    const tex = this.canvasTexture(key, generateWindowLights(this.surfaceSize, color));
+    tex.anisotropicFilteringLevel = this.gfx.preset === 'ultra' || this.gfx.preset === 'high' ? 8 : 4;
+    tex.level = level;
+    this.putTexture(key, tex, 'global');
     return tex;
   }
 
@@ -490,7 +503,10 @@ export class AssetManager {
         n.level = p.normalStrength ?? 1;
       }
     }
-    if (p.emissive) {
+    if (typeof p.emissive === 'string' && p.pattern === 'windows') {
+      m.emissiveTexture = this.windowLights(p.emissive, p.emissiveIntensity ?? 1);
+      m.emissiveColor = Color3.White(); // multiplies the texture
+    } else if (p.emissive) {
       const e = typeof p.emissive === 'string' ? hexColor(p.emissive) : p.emissive.clone();
       m.emissiveColor = e.scale(p.emissiveIntensity ?? 1);
     }
@@ -560,7 +576,11 @@ export class AssetManager {
     }
     if (!tex && p.pattern) tex = this.surfaceTexture(p.pattern);
     if (tex) m.diffuseTexture = tex;
-    if (p.emissive) {
+    if (typeof p.emissive === 'string' && p.pattern === 'windows') {
+      m.emissiveTexture = this.windowLights(p.emissive, p.emissiveIntensity ?? 1);
+      m.emissiveColor = Color3.Black(); // added to the texture
+      m.useEmissiveAsIllumination = true; // if not, the dark glass dims it
+    } else if (p.emissive) {
       const e = typeof p.emissive === 'string' ? hexColor(p.emissive) : p.emissive.clone();
       m.emissiveColor = e.scale(p.emissiveIntensity ?? 1);
     }

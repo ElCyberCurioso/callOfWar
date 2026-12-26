@@ -5,6 +5,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 ## [0.1.0] — Sin publicar (en desarrollo, 2026-12-22)
 
 ### Añadido
+- **Torres de SKYLINE**: eran planchas blancas; ahora son edificios de noche con ventanas sueltas encendidas, en todas las calidades. Foto del menú nueva.
 - **Cada acción lleva su tiempo**: cambiar de arma guarda una y saca la otra (en Juego de armas, además, se monta); granadas, habilidades, detonador y
   rachas ocupan las manos y su efecto llega cuando la mano lo hace ([docs/GAMEPLAY_SIM.md](docs/GAMEPLAY_SIM.md)). Cambia el protocolo: versión 2.
 - **Gestos de racha y habilidad** ([docs/BLENDER.md](docs/BLENDER.md)): tableta, radio, baliza, torreta plegada, detonador, inyector, placa, pulsador y
