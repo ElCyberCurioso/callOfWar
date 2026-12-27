@@ -1,5 +1,7 @@
 import { h } from '../dom';
 import { t } from '../../localization';
+import { isDesktopApp } from '../../core/desktop';
+import { gpuName, probeGl } from '../../engine/glProbe';
 import type { ScreenFactory } from '../app';
 import { bar, confirmDialog, field, panel, segmented, select, slider, tabs, toast, toggle, sfx } from '../components/kit';
 import { ACTIONS, DEFAULT_BINDINGS, HUD_COLOR_KEYS, hudPalette, codeLabel, conflictFor, defaultSettings, findConflicts, rebind, type ActionId, type ColorblindMode, type CrosshairStyle } from '../../settings/model';
@@ -28,6 +30,7 @@ function graphicsTab(redraw?: () => void): HTMLElement {
   const px = vis(row(t('gfx.renderScale'), slider(g.renderScale, 0.5, 1.5, 0.05, (v) => { set({ renderScale: v }); px.pic(pixelScheme(v)); }, pctFmt)));
   fov.pic(fovScheme(g.fov)); vm.pic(viewmodelScheme(g.viewmodelFov)); px.pic(pixelScheme(g.renderScale));
   return h('div', { class: 'stack' }, h('div', { class: 'set-pics' }, fov.el, vm.el, px.el), h('div', { class: 'rules-grid' },
+    row(t('gfx.device'), h('span', null, gpuName(probeGl().renderer)), probeGl().software ? t('gfx.noGpu') : undefined),
     row(t('gfx.preset'), select<string>(g.preset, presets.map((p) => [p, t(`gfx.preset.${p}`)] as [string, string]), (v) => {
       if (v === 'custom') return;
       updateSettings((s) => { s.graphics = { ...applyPreset(s.graphics, v as NamedGraphicsPreset), fullscreen: s.graphics.fullscreen }; });
@@ -40,7 +43,7 @@ function graphicsTab(redraw?: () => void): HTMLElement {
     row(t('gfx.fpsLimit'), select<number>(g.fpsLimit, [[0, t('gfx.unlimited')], ...[30, 60, 90, 120, 144, 165].map((n) => [n, `${n} FPS`] as [number, string])], (v) => set({ fpsLimit: v as FpsLimit }))),
     ), h('div', { class: 'rules-grid' }, toggle(g.antialias, (v) => set({ antialias: v }), t('gfx.antialias')), toggle(g.ssao, (v) => set({ ssao: v }), 'SSAO'), toggle(g.bloom, (v) => set({ bloom: v }), t('gfx.bloom')), toggle(g.cinematic, (v) => set({ cinematic: v }), t('gfx.cinematic')),
     toggle(g.dynamicResolution, (v) => set({ dynamicResolution: v }), t('gfx.dynamicRes')), toggle(g.weather, (v) => set({ weather: v }), t('gfx.weather')), toggle(g.decals, (v) => set({ decals: v }), t('gfx.decals')),
-    toggle(g.fullscreen, (v) => set({ fullscreen: v }), t('gfx.fullscreen'))));
+    isDesktopApp() ? h('span', { class: 'muted' }, t('gfx.fullscreenKey')) : toggle(g.fullscreen, (v) => set({ fullscreen: v }), t('gfx.fullscreen'))));
 }
 
 const KEY_ROWS: string[][] = [

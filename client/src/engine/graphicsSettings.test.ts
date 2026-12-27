@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { detectRecommendedPreset } from './graphicsSettings';
-import { isSoftwareRenderer } from './glProbe';
+import { gpuName, isSoftwareRenderer } from './glProbe';
 import { Repos } from '../persistence/repos';
 import { MemoryStore } from '../persistence/kv';
 
@@ -32,4 +32,14 @@ describe('first-launch preset', () => {
     await store.set('settings', { ...(await repos.loadSettings('es', 'verylow')), graphics: { preset: 'high' } });
     expect((await repos.loadSettings('es', 'verylow')).graphics.preset).toBe('high');
   });
+});
+
+describe('gpuName', () => {
+  it.each([
+    ['ANGLE (AMD, AMD Radeon RX 7800 XT (0x0000747E) Direct3D11 vs_5_0 ps_5_0, D3D11)', 'AMD Radeon RX 7800 XT'],
+    ['ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)', 'Intel(R) UHD Graphics 620'],
+    ['ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)', 'Apple M2'],
+    ['Radeon R9 200 Series', 'Radeon R9 200 Series'],
+    ['', '—'],
+  ])('%s', (r, name) => expect(gpuName(r)).toBe(name));
 });

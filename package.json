@@ -18,6 +18,7 @@
     "dev:worker": "npm run dev -w server",
     "start:server": "npm run start:node -w server",
     "build": "npm run build -w client",
+    "build:windows": "node desktop/build.mjs",
     "build:server": "npm run build -w server",
     "preview": "npm run preview -w client",
     "typecheck": "tsc -p shared/tsconfig.json --noEmit && tsc -p server/tsconfig.json --noEmit && tsc -p client/tsconfig.json --noEmit && tsc -p tests/tsconfig.json --noEmit && tsc -p tests/e2e/tsconfig.json --noEmit",

@@ -2,6 +2,7 @@
 import { hudPalette, type Settings } from './model';
 import { setLanguage } from '../localization';
 import { services } from '../core/services';
+import { isDesktopApp } from '../core/desktop';
 
 export function applySettings(s: Settings): void {
   const root = document.documentElement;
@@ -19,7 +20,8 @@ export function applySettings(s: Settings): void {
   services.audio.setVolumes({ ...s.audio });
   services.scene.setGraphics(s.graphics);
   const wantFs = s.graphics.fullscreen;
-  if (typeof document.fullscreenElement !== 'undefined') {
+  // En la versión de Windows la pantalla completa es de la ventana (F11).
+  if (!isDesktopApp() && typeof document.fullscreenElement !== 'undefined') {
     const isFs = document.fullscreenElement !== null;
     if (wantFs && !isFs) void document.documentElement.requestFullscreen?.().catch(() => undefined);
     else if (!wantFs && isFs) void document.exitFullscreen?.().catch(() => undefined);

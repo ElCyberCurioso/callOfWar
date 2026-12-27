@@ -4,10 +4,11 @@ import { t, onLanguageChange } from '../localization';
 import { Router, type Route } from '../core/router';
 import { config, isOnlineConfigured } from '../core/config';
 import { getProfile, levelInfo, stateEvents, updateProfile, getSettings } from '../core/state';
+import { isDesktopApp, quitDesktopApp } from '../core/desktop';
 import { services } from '../core/services';
 import { api } from '../net/api';
 import { emblemSvg } from './icons';
-import { promptDialog, sfx, toast } from './components/kit';
+import { confirmDialog, promptDialog, sfx, toast } from './components/kit';
 import { MIN_NAME_LEN, MAX_NAME_LEN } from '@zf/shared/constants/index';
 
 export interface Screen { el: HTMLElement; dispose?(): void; bare?: boolean; fullBleed?: boolean }
@@ -93,7 +94,12 @@ function renderTopbar(): void {
         h('div', { class: 'xpbar' }, h('i', { style: `width:${Math.round(li.frac * 100)}%` })),
       ),
     ),
+    isDesktopApp() ? h('button', { class: 'btn small ghost', onclick: () => void askQuit() }, t('app.quit')) : '',
   );
+}
+
+async function askQuit(): Promise<void> {
+  if (await confirmDialog(t('app.quit'), t('app.quitAsk'), { ok: t('app.quit') })) quitDesktopApp();
 }
 
 export async function mountRoute(route: Route): Promise<void> {

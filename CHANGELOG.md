@@ -11,7 +11,11 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 - **Gestos de racha y habilidad** ([docs/BLENDER.md](docs/BLENDER.md)): tableta, radio, baliza, torreta plegada, detonador, inyector, placa, pulsador y
   maletín en la mano; gestos propios al trepar y al trabajar en la bomba. Los demás jugadores también los ven.
 - **La mano, en el cargador**: iba a un punto fijo, a 7–15 cm del cargador en las armas largas. Ahora se mide el cargador montado.
-- **Radares por pulsos**: cada pulso marca dónde está cada enemigo; el punto se apaga y en el siguiente aparece en su sitio nuevo.
+- **Versión instalable para Windows** ([desktop/README.md](desktop/README.md)): ventana propia sin navegador, siempre con la tarjeta gráfica
+  dedicada, y sin que Ctrl+W o F5 cierren o recarguen la partida. `npm run build:windows`.
+- **Radares por pulsos**: cada pulso recorre el mapa entero y marca dónde está cada enemigo. Quien queda fuera del minimapa sale en el borde, con una
+  flecha hacia él. Las posiciones de los pulsos anteriores quedan como un rastro que se apaga.
+- **Aviso si el navegador no usa la tarjeta gráfica**, y su nombre en Ajustes → Gráficos.
 - **Menús visuales**: mapas, modos, armas, equipo, rachas y operadores con imagen o esquema, gráficos en estadísticas y arsenal, y el texto secundario
   plegado. Imágenes nuevas de las rachas, también en la partida.
 - **Cuenta local** (`#/dev/account`, solo en local): cambia nivel, armas, rachas, desafíos y estadísticas del perfil.
@@ -94,6 +98,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). F
 - Retirada la opción WebGPU.
 
 ### Corregido
+- **Parones en plena partida** ([docs/VISUALS.md](docs/VISUALS.md#parones-qué-se-prepara-durante-la-carga)): al caer el primer soldado, al empezar y
+  acabar la repetición y con el primer impacto, el juego compilaba shaders o descomprimía texturas. Ahora se prepara todo durante la carga.
+- **El soldado se atravesaba**: piernas cruzadas al andar de lado, manos y arma dentro de los muslos al esprintar o mirar abajo, culata en el chaleco,
+  y pantalón por encima de las correas. Las armas largas giran un poco el pecho. Quedan roces de unos centímetros en algunas posturas.
 - Huecos de la auditoría contra la especificación (entre ellos: "todo desbloqueado" en sala, "Descargar progreso", nivel al
   crear cuenta, efecto de Discreto sobre jugadores humanos, asistencia por reconocimiento, captura decisiva). Estado detallado en
   [docs/SPEC_AUDIT.md](docs/SPEC_AUDIT.md).

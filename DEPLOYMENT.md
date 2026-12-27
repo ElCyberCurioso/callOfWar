@@ -105,7 +105,7 @@ Anota la URL `https://zero-front-server.<cuenta>.workers.dev` y úsala en `VITE_
 
 ### 2.7 `ALLOWED_ORIGINS`
 Debe incluir el origen exacto del cliente publicado (y el dominio propio si lo hay), separados por comas:
-`https://<usuario>.github.io,https://juego.example.com`. Si falta, el navegador recibe errores CORS y el WebSocket se cierra con el código 4430.
+`https://<usuario>.github.io,https://juego.example.com`. Para la versión de Windows añade `https://zerofront.example`. Si falta, el navegador recibe errores CORS y el WebSocket se cierra con el código 4430.
 
 ### 2.8 Despliegue automático con GitHub Actions
 Workflow: `.github/workflows/server-cloudflare.yml` (push a `main` que toque `server/**`, `shared/**` o el propio workflow, o manual).

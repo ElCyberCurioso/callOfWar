@@ -82,6 +82,7 @@ Cliente (públicas; copia `.env.example` a `.env` en la raíz):
 | `VITE_WS_URL` | URL WS(S); si se omite se deriva de `VITE_API_URL` | derivada |
 | `VITE_BASE_PATH` | Ruta base del build (p. ej. `/zero-front/`) | `./` |
 | `VITE_GAME_VERSION` | Versión mostrada | `0.1.0` |
+| `VITE_PUBLIC_URL` | Dirección de la versión web, para las invitaciones enviadas desde la versión de Windows | vacío (se copia el código) |
 | `VITE_ICE_SERVERS` | Servidores STUN/TURN de la voz (lista o JSON) | vacío |
 
 Nunca pongas secretos en variables `VITE_*`: se incrustan en el bundle. El servidor Node también lee ese `.env`
@@ -91,6 +92,7 @@ Nunca pongas secretos en variables `VITE_*`: se incrustan en el bundle. El servi
 
 ```bash
 npm run build           # cliente → client/dist
+npm run build:windows   # instalador de Windows → desktop/dist (ver desktop/README.md)
 npm run build:server    # comprobación de empaquetado del Worker (wrangler deploy --dry-run)
 npm run typecheck       # shared, server, client, tests y e2e
 ```
@@ -186,6 +188,7 @@ shared/src   types · constants · content (balance) · maps · sim · game (Mat
 server/      src/ (worker, RoomDO, RegistryDO, persistencia D1, servidor Node) · migrations/ · wrangler.toml
 client/      src/ (engine, render, audio, ui, net, offline, player, game, range, voice, persistence, settings…) · sw/ · dev/ · public/
 tests/       integration/ · load/ · e2e/ (Playwright)
+desktop/     programa e instalador de Windows (WebView2)
 docs/        NETWORKING.md · MAPS.md · GAMEPLAY_SIM.md · SPEC_AUDIT.md
 .github/     workflows/ (client-pages.yml, server-cloudflare.yml, e2e.yml)
 ```
@@ -212,7 +215,7 @@ docs/        NETWORKING.md · MAPS.md · GAMEPLAY_SIM.md · SPEC_AUDIT.md
 [ROADMAP](ROADMAP.md) · [PROGRESS](PROGRESS.md) · [ARCHITECTURE](ARCHITECTURE.md) · [GAME_DESIGN](GAME_DESIGN.md) ·
 [DEPLOYMENT](DEPLOYMENT.md) · [PERFORMANCE](PERFORMANCE.md) · [CHANGELOG](CHANGELOG.md) · [LICENSES](LICENSES.md) ·
 [docs/NETWORKING](docs/NETWORKING.md) · [docs/MAPS](docs/MAPS.md) · [docs/GAMEPLAY_SIM](docs/GAMEPLAY_SIM.md) · [docs/VISUALS](docs/VISUALS.md) · [docs/SPEC_AUDIT](docs/SPEC_AUDIT.md) ·
-[server/README](server/README.md) · [shared/src/content](shared/src/content/README.md) · [shared/src/sim](shared/src/sim/README.md) ·
+[desktop/README](desktop/README.md) · [server/README](server/README.md) · [shared/src/content](shared/src/content/README.md) · [shared/src/sim](shared/src/sim/README.md) ·
 [shared/src/game](shared/src/game/README.md) · [shared/src/maps](shared/src/maps/README.md) ·
 [client/src/ui](client/src/ui/README.md) · [client/src/audio](client/src/audio/README.md) ·
 [client/src/render](client/src/render/README.md) · [client/src/render/README.models](client/src/render/README.models.md)

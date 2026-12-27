@@ -1,9 +1,13 @@
+import { isDesktopApp } from './desktop';
+
 /**
  * Registro del Service Worker (solo en producción). Sin él, el juego funciona igual pero no arranca sin conexión.
  * La precarga espera a que la página termine de cargar para no competir con ella.
  */
 export function registerServiceWorker(): void {
   if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
+  // En la versión de Windows los archivos ya están en el disco: una copia aquí serviría la versión vieja al actualizar.
+  if (isDesktopApp()) return;
   const register = (): void => {
     navigator.serviceWorker
       .register(new URL('sw.js', document.baseURI))

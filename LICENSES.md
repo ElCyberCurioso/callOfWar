@@ -84,4 +84,5 @@ licencia y requisitos de atribución. No se aceptan recursos con licencia descon
 | vitest | MIT | Pruebas unitarias/integración |
 | @playwright/test | Apache-2.0 | Pruebas E2E |
 | wrangler, @cloudflare/workers-types | MIT / Apache-2.0 | Despliegue y tipos de Cloudflare |
+| Microsoft.Web.WebView2 | BSD-3-Clause | Motor de la versión de Windows; su licencia se instala con el programa |
 | tsx | MIT | Ejecución de TypeScript en Node |

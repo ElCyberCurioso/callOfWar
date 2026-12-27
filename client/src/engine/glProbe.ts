@@ -7,6 +7,12 @@ export function isSoftwareRenderer(renderer: string): boolean {
   return /swiftshader|llvmpipe|softpipe|swrast|software|basic render/i.test(renderer);
 }
 
+/** El modelo, sin lo que ANGLE le pone alrededor: «ANGLE (AMD, AMD Radeon RX 7800 XT (0x747E) Direct3D11 …, D3D11)». */
+export function gpuName(renderer: string): string {
+  const inner = /^ANGLE \([^,]+, (.+), [^,]+\)$/.exec(renderer)?.[1] ?? renderer;
+  return inner.replace(/^ANGLE Metal Renderer: /, '').replace(/ ?\(0x[0-9a-f]+\).*$/i, '').replace(/ Direct3D.*$/, '').trim() || '—';
+}
+
 let cached: GlProbe | null = null;
 
 export function probeGl(): GlProbe {

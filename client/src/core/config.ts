@@ -1,4 +1,5 @@
 /** Configuración de la aplicación (variables Vite). Sin URLs localhost salvo en desarrollo. */
+import { isDesktopApp } from './desktop';
 
 export interface AppConfig {
   apiUrl: string;
@@ -81,15 +82,25 @@ export function isOnlineConfigured(): boolean {
   return config.apiUrl.length > 0;
 }
 
-/** URL absoluta de invitación a una sala. */
-export function inviteUrl(code: string, loc: { origin: string; pathname: string } = location): string {
-  return `${loc.origin}${loc.pathname}#/room/${code}`;
+interface Page { origin: string; pathname: string }
+
+/**
+ * Enlace para compartir. La versión de Windows tiene una dirección interna que no le sirve a nadie más: usa la de la
+ * versión web (`VITE_PUBLIC_URL`) o, si no hay, solo el código.
+ */
+export function shareLink(kind: 'room' | 'tournament', code: string, o: { desktop: boolean; publicUrl: string; loc: Page }): string {
+  if (!o.desktop) return `${o.loc.origin}${o.loc.pathname}#/${kind}/${code}`;
+  return o.publicUrl ? `${o.publicUrl}#/${kind}/${code}` : code;
 }
 
+const share = (kind: 'room' | 'tournament', code: string, loc: Page): string =>
+  shareLink(kind, code, { desktop: isDesktopApp(), publicUrl: ((viteEnv.VITE_PUBLIC_URL as string | undefined) ?? '').trim(), loc });
+
+/** URL absoluta de invitación a una sala. */
+export const inviteUrl = (code: string, loc: Page = location): string => share('room', code, loc);
+
 /** URL absoluta de invitación a un torneo. */
-export function tournamentUrl(code: string, loc: { origin: string; pathname: string } = location): string {
-  return `${loc.origin}${loc.pathname}#/tournament/${code}`;
-}
+export const tournamentUrl = (code: string, loc: Page = location): string => share('tournament', code, loc);
 
 /** Modo mock (solo desarrollo): `?mock=1` en la URL. */
 export function isMockMode(): boolean {

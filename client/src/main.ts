@@ -11,6 +11,7 @@ import { isMockMode } from './core/config';
 import { probeGl } from './engine/glProbe';
 import { registerServiceWorker } from './core/serviceWorker';
 import { t } from './localization';
+import { toast } from './ui/components/kit';
 import { getProfile } from './core/state';
 import { localToolsEnabled } from './ui/components/devEntry';
 
@@ -55,6 +56,7 @@ async function boot(): Promise<void> {
   });
 
   buildShell(root);
+  if (probeGl().software) toast(t('gfx.noGpu'), 'error', 12_000);
   // Guard: no se puede estar en #/game sin partida activa.
   router.addGuard((to) => (to.name === 'game' && !document.body.classList.contains('in-game') ? '#/' : null));
   // La cuenta local solo existe sirviendo desde este equipo.
