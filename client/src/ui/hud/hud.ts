@@ -36,7 +36,7 @@ export interface HudFrame {
     self: MinimapPoint; allies: MinimapPoint[]; /** solo detectados legítimamente */ enemies: MinimapPoint[];
     objectives: MinimapObjective[]; markers: MinimapMarker[]; rotating: boolean; jammed?: boolean;
     /** Último barrido del radar (null si no hay), y la hora actual (performance.now) para apagarlo. */
-    sweep?: RadarSweep | null; now?: number;
+    sweeps?: readonly RadarSweep[]; now?: number;
   };
   /** Latencia en ms; null = no mostrar (ajuste desactivado o partida local). */
   ping?: number | null;
@@ -214,8 +214,8 @@ export class Hud {
     const g = this.minimapCanvas.getContext('2d');
     if (!g) return;
     const S = this.minimapCanvas.width, c = { u: S / 2, v: S / 2 };
-    const s: RadarSweep = { at: 0, ms: 2600, contacts: [{ x: 0, z: 0, yaw: 0 }] };
-    for (const age of [200, 700]) drawSweep(g, s, age, c, 1.1, S, this.pal.enemy, (p) => ({ u: c.u + p.x, v: c.v - p.z }));
+    const s: RadarSweep = { at: 0, ms: 2600, from: { x: 0, z: 0 }, contacts: [{ x: 0, z: 0, yaw: 0 }, { x: S, z: 0 }] };
+    for (const age of [200, 1400, 3000]) drawSweep(g, s, age, { me: c, sc: 1.1, ang: 0, S, w: S, h: S, color: this.pal.enemy, pt: (p) => ({ u: c.u + p.x, v: c.v - p.z }) });
   }
 
   private drawMinimap(m: NonNullable<HudFrame['minimap']>, yaw: number): void {
@@ -238,7 +238,10 @@ export class Hud {
     for (const a of m.allies) dot(a, ally, 3);
     for (const en of m.enemies) dot(en, enemy, 3.5);
     for (const mk of m.markers) dot(mk, objective, 4);
-    if (m.sweep) drawSweep(g, m.sweep, (m.now ?? 0) - m.sweep.at, me, sc, S, enemy, pt);
+    if (m.sweeps?.length) {
+      const view = { me, sc, ang: m.rotating ? -yaw : 0, S, w: this.base.width, h: this.base.height, color: enemy, pt };
+      for (const s of m.sweeps) drawSweep(g, s, (m.now ?? 0) - s.at, view);
+    }
     g.restore();
     // Flecha propia
     g.save(); g.translate(S / 2, S / 2); if (!m.rotating) g.rotate(yaw); g.fillStyle = '#fff'; g.beginPath(); g.moveTo(0, -7); g.lineTo(5, 6); g.lineTo(0, 3); g.lineTo(-5, 6); g.closePath(); g.fill(); g.restore();

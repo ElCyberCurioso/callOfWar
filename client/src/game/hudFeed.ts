@@ -9,7 +9,8 @@ import { MODE_BY_ID } from '@zf/shared/content/modes';
 import { STREAK_BY_ID } from '@zf/shared/content/streaks';
 import { computeSpreadDeg } from '@zf/shared/sim/weapon';
 import type { AbilityId, EquipmentId, StreakId } from '@zf/shared/types/content';
-import type { HudFrame, HudStreakSlot, HudZone, MinimapMarker, MinimapObjective, MinimapPoint, RadarSweep, Side } from '../ui/hud/hud';
+import type { HudFrame, HudStreakSlot, HudZone, MinimapMarker, MinimapObjective, MinimapPoint, Side } from '../ui/hud/hud';
+import { sweepAlive, type RadarSweep } from '../ui/hud/radarSweep';
 import type { RadarContact } from '@zf/shared/types/game';
 import { getLanguage, t } from '../localization';
 import { codeLabel } from '../settings/model';
@@ -69,15 +70,14 @@ export class HudFeed {
     };
   }
 
-  /** Barrido del radar propio: puntos fijos que el minimapa apaga hasta el siguiente. */
+  /** Pulso del radar propio: los puntos se quedan en su sitio del mapa y se apagan en los pulsos siguientes. */
   radarPing(contacts: readonly RadarContact[], ms: number, now: number): void {
-    const r = this.radar;
-    r.at = now;
-    r.ms = ms;
-    r.contacts = contacts;
+    const eye = this.g.viewFrom;
+    this.sweeps.push({ at: now, ms, from: { x: eye.x, z: eye.z }, contacts });
+    if (this.sweeps.length > 12) this.sweeps.shift(); // varios radares a la vez
   }
 
-  private readonly radar: RadarSweep = { at: -Infinity, ms: 1, contacts: [] };
+  private readonly sweeps: RadarSweep[] = [];
 
   private side(team: number): Side {
     const g = this.g;
@@ -225,7 +225,9 @@ export class HudFeed {
     const mm = f.minimap as NonNullable<HudFrame['minimap']>;
     const eye = g.viewFrom;
     mm.self.x = eye.x; mm.self.z = eye.z;
-    mm.sweep = now - this.radar.at < this.radar.ms ? this.radar : null;
+    const sw = this.sweeps;
+    while (sw.length > 0 && !sweepAlive(now - sw[0]!.at, sw[0]!.ms)) sw.shift();
+    mm.sweeps = sw;
     mm.now = now;
     mm.jammed = !!self && (self.effects.jammed || self.effects.empMs > 0);
     let na = 0, ne = 0;
