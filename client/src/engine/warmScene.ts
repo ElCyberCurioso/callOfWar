@@ -4,6 +4,8 @@
  * The render loop must not be drawing the scene meanwhile (`GameEngine.held`).
  */
 import type { AbstractMesh } from '@babylonjs/core/Meshes/abstractMesh';
+import type { AbstractEngine } from '@babylonjs/core/Engines/abstractEngine';
+import type { Node } from '@babylonjs/core/node';
 import type { Mesh } from '@babylonjs/core/Meshes/mesh';
 import type { Scene } from '@babylonjs/core/scene';
 import { nextTurn, runInSlices, type Steps } from '../core/slices';
@@ -31,37 +33,74 @@ function* request(scene: Scene, list: readonly AbstractMesh[]): Steps<void> {
 }
 
 /**
- * Resolves when what is visible can be drawn, or after `limitMs` (Babylon then leaves out what is missing until it is
- * ready). Hidden meshes (grenades, streaks, the other weapon…) follow in the background. False if `alive` stopped holding.
+ * Resolves when everything can be drawn, or after `limitMs` (Babylon then leaves out what is missing until it is ready).
+ * Hidden meshes (grenades, streaks, the other weapon…) are included: preparing one takes ≈15 ms, which during the match
+ * is a dropped frame each. `variant` puts the scene in another state that needs its own shaders (fading, highlighted…)
+ * and returns how to undo it. False if `alive` stopped holding.
  */
-export async function warmScene(scene: Scene, alive: () => boolean, limitMs = 4000): Promise<boolean> {
+export async function warmScene(scene: Scene, alive: () => boolean, variant?: () => () => void, limitMs = 8000): Promise<boolean> {
   const until = performance.now() + limitMs;
-  const engine = scene.getEngine();
-  const now: AbstractMesh[] = [];
-  const later: AbstractMesh[] = [];
-  for (const m of scene.meshes) if (drawable(m)) (shown(m) ? now : later).push(m);
-  await runInSlices(request(scene, now), alive);
-  // Post-processes, glow and outlines only ask for theirs when drawing: a few frames nobody sees.
-  for (let frames = 0; frames < 2; ) {
-    while (!engine.areAllEffectsReady() && performance.now() < until) {
-      await pause(5);
-      if (!alive()) return false;
-    }
-    if (!alive()) return false;
-    scene.render();
-    frames++;
-    await nextTurn();
-  }
-  if (!alive()) return false;
-  void warmLater(scene, later, alive);
+  const passes = variant ? [undefined, variant] : [undefined];
+  for (const set of passes) if (!(await pass(scene, alive, until, set?.()))) return false;
   return true;
 }
 
-/** Small bites with rests in between, so that no frame notices. */
-async function warmLater(scene: Scene, list: readonly AbstractMesh[], alive: () => boolean): Promise<void> {
-  for (const m of list) {
-    await pause(12);
-    if (!alive() || scene.isDisposed) return;
-    if (!m.isDisposed()) ready(scene, m);
+async function pass(scene: Scene, alive: () => boolean, until: number, undo?: () => void): Promise<boolean> {
+  const engine = scene.getEngine();
+  const list = scene.meshes.filter(drawable);
+  await runInSlices(request(scene, [...list.filter(shown), ...list.filter((m) => !shown(m))]), alive);
+  // Post-processes, glow and outlines only ask for theirs when drawing, and Direct3D finishes compiling a shader the
+  // first time something is drawn with it (up to 0.25 s each): a few frames with everything in them, that nobody sees.
+  const canvas = engine.getRenderingCanvas();
+  const restore = showAll(scene, list);
+  if (canvas) canvas.style.visibility = 'hidden';
+  try {
+    for (let frames = 0; frames < 2; ) {
+      while (!engine.areAllEffectsReady() && performance.now() < until) {
+        await pause(5);
+        if (!alive()) return false;
+      }
+      if (!alive()) return false;
+      scene.render();
+      frames++;
+      await nextTurn();
+    }
+    await drawn(engine, () => alive() && performance.now() < until);
+  } finally {
+    if (canvas) canvas.style.visibility = '';
+    if (!scene.isDisposed) {
+      restore();
+      undo?.();
+    }
   }
+  return alive();
+}
+
+/** Everything enabled, visible and inside the view. Returns how to leave it as it was. */
+function showAll(scene: Scene, list: readonly AbstractMesh[]): () => void {
+  const off = new Set<Node>();
+  const unseen: AbstractMesh[] = [];
+  for (const m of list) {
+    for (let n: Node | null = m; n; n = n.parent) if (!n.isEnabled(false)) off.add(n);
+    if (!m.isVisible) unseen.push(m);
+  }
+  const clip = scene.skipFrustumClipping;
+  scene.skipFrustumClipping = true;
+  for (const n of off) n.setEnabled(true);
+  for (const m of unseen) m.isVisible = true;
+  return () => {
+    scene.skipFrustumClipping = clip;
+    for (const n of off) if (!n.isDisposed()) n.setEnabled(false);
+    for (const m of unseen) if (!m.isDisposed()) m.isVisible = false;
+  };
+}
+
+/** Waits for the graphics card to finish what it was sent, without blocking the page. */
+async function drawn(engine: AbstractEngine, waiting: () => boolean): Promise<void> {
+  const gl = (engine as { _gl?: WebGL2RenderingContext })._gl;
+  const fence = gl?.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!gl || !fence) return;
+  gl.flush();
+  while (waiting() && gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) await pause(5);
+  gl.deleteSync(fence);
 }

@@ -481,6 +481,12 @@ export class AudioEngine {
     await this.preloadKeys([...this.registry.values()].filter((d) => d.tier === 'common').map((d) => d.key), onProgress);
   }
 
+  /** Habilidades y rachas: al sonar por primera vez no hay tiempo de generarlas sin parar la partida. */
+  async preloadMatch(): Promise<void> {
+    await this.preloadCommon();
+    await this.preloadKeys([...this.registry.values()].filter((d) => d.tier === 'lazy' && d.category === 'ability').map((d) => d.key));
+  }
+
   /** Prepara claves concretas: carga sus grabaciones o, si no las hay, genera todas las variantes. */
   async preloadKeys(keys: readonly SoundKey[], onProgress?: (done: number, total: number) => void): Promise<void> {
     const jobs: Promise<void>[] = [];

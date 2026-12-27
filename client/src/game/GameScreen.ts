@@ -279,14 +279,21 @@ export class GameScreen {
       a.setOcclusionProvider((from, to) => (this.world ? occlusionBetween(this.world, from, to) : 0));
       a.setAcoustics({ indoor: 0, size: 1 });
       this.prepareWeaponAudio();
-      void a.preloadCommon();
+      void a.preloadMatch();
       return a;
     }
     return null;
   }
 
-  private prepareWeaponAudio(): void {
-    const a = this.audioRef;
+  /** Los sonidos se generan en otro hilo mientras se carga el mapa: así están listos al empezar. */
+  private preloadAudio(): void {
+    const a = getAudioEngine() as unknown as AudioEngine | null;
+    if (!a || typeof a.preloadMatch !== 'function' || !a.isReady) return;
+    this.prepareWeaponAudio(a);
+    void a.preloadMatch();
+  }
+
+  private prepareWeaponAudio(a = this.audioRef): void {
     if (!a) return;
     const add = (id: string, suppressed: boolean): void => {
       const key = `${id}|${suppressed}`;
@@ -328,6 +335,7 @@ export class GameScreen {
     const gfx: GraphicsSettings = this.settings.graphics;
     this.map = await loadMap(this.start.mapId);
     if (this.isDisposed()) return;
+    this.preloadAudio();
 
     // ---- escena
     const scene = ge.createScene();
@@ -457,7 +465,8 @@ export class GameScreen {
     try {
       this.effects.update(16);
       this.visual.update(16, cam.position);
-      await warmScene(scene, alive);
+      const clear = this.screenFx.rehearse();
+      try { await warmScene(scene, alive, () => this.remotes.rehearse()); } finally { clear(); }
     } catch (e) { console.warn('[game] shaders', e); }
     if (this.isDisposed()) return;
     // Quien se fue antes de escuchar la red sigue creado: aquí ya no está en la plantilla.

@@ -52,6 +52,21 @@ export class ScreenFx {
     el.style.opacity = String(r);
   }
 
+  /**
+   * Durante la carga: todas las capas y la flecha de daño, casi transparentes. Chrome prepara cada tipo de dibujo la
+   * primera vez que aparece, y con el primer impacto la imagen se paraba más de 100 ms. Devuelve cómo quitarlas.
+   */
+  rehearse(): () => void {
+    const layers = [this.vignette, this.hit, this.stun, this.emp, this.death, this.flash];
+    const mark = document.createElement('div');
+    mark.className = 'dmg-ind';
+    mark.style.opacity = '0.02';
+    mark.append(document.createElement('i'));
+    this.root.append(mark);
+    for (const el of layers) this.set(el, 0.02);
+    return () => { mark.remove(); for (const el of layers) this.set(el, 0); };
+  }
+
   update(dtMs: number, s: ScreenFxState): void {
     // cegado: blanco pleno durante la mayor parte, desvanecido al final
     const bf = s.blindMs > 0 ? Math.min(1, (s.blindMs / this.flashPeakMs) * 1.6) : 0;

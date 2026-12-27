@@ -119,6 +119,13 @@ export class RemotePlayers {
     }
   }
 
+  /** Ensayo durante la carga (ver `PlayerAvatar.rehearse`). Devuelve cómo dejarlo todo como estaba. */
+  rehearse(): () => void {
+    const list = [...this.map.values()].map((r) => r.avatar);
+    for (const a of list) a.rehearse(true);
+    return () => { for (const a of list) a.rehearse(false); };
+  }
+
   /** `switching`: el arma nueva sale cuando el soldado ha guardado la vieja. */
   private setWeapon(r: Remote, weaponId: string, switching = false): void {
     r.weaponId = weaponId;

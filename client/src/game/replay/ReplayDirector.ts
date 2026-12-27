@@ -15,6 +15,7 @@ import { PF, type KillcamData } from '@zf/shared/types/game';
 import type { Vec3 } from '@zf/shared/types/math';
 import { t } from '../../localization';
 import { PlayerAvatar, type AvatarState } from '../../render/avatar';
+import { awaitWeaponModel } from '../../render/weapon/baked';
 import { listen } from '../../ui/dom';
 import { attachmentDefs, camoDef, weaponDef } from '../../weapons/weaponInfo';
 import { causeName } from '../feedback';
@@ -63,6 +64,8 @@ export class ReplayDirector {
   queueKillcam(data: KillcamData): boolean {
     if (!isReplayable(data)) return false;
     this.pending = { data, at: performance.now() + KILLCAM_DELAY_MS };
+    // el arma del rival, de cerca: si empieza a llegar ahora, no hay que montarla dos veces
+    for (const w of this.killerWeapons(data, -Infinity)) void awaitWeaponModel(this.g.assets, w.weaponId, w.attachments.map((id) => ({ id })), 0);
     return true;
   }
 

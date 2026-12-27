@@ -12,6 +12,7 @@
  * The frame callback runs only on frames that are actually rendered (after the FPS cap), with
  * dtMs = time since the previous rendered frame (clamped to 250 ms).
  */
+import { Effect } from '@babylonjs/core/Materials/effect';
 import { Engine } from '@babylonjs/core/Engines/engine';
 import { Scene } from '@babylonjs/core/scene';
 import { Color4 } from '@babylonjs/core/Maths/math.color';
@@ -330,6 +331,14 @@ export function deleteProgramsOnceLinked(gl: WebGL2RenderingContext | WebGLRende
 }
 
 /**
+ * An <img> is decoded inside `texImage2D`, stopping the match for ≈20 ms per 1024 px map; an ImageBitmap arrives decoded
+ * from another thread. Not in Safari, whose bitmaps ignore part of the options.
+ */
+function decodesOffThread(): boolean {
+  return typeof createImageBitmap === 'function' && !(/Safari\//.test(navigator.userAgent) && !/Chrom(e|ium)\//.test(navigator.userAgent));
+}
+
+/**
  * Creates the engine (WebGL2, WebGL1 as fallback). There is no WebGPU option: tried with Babylon 9.40 (Dec 2026)
  * the game starts and renders on the default preset, but with SSAO (ultra preset) and motion blur enabled the
  * screen stayed black, and resolution changes lose frames with "Destroyed texture" validation errors.
@@ -351,6 +360,10 @@ export async function createGameEngine(canvas: HTMLCanvasElement, gfx: GraphicsS
     false,
   );
   engine.enableOfflineSupport = false;
+  // Babylon drops a shader with the last material that uses it, and compiles it again when it comes back: every change
+  // of weapon, and every killcam, cost several frames of 15 ms. They stay until the engine is disposed of.
+  Effect.PersistentMode = true;
+  engine._features.forceBitmapOverHTMLImageElement = decodesOffThread();
   deleteProgramsOnceLinked(engine._gl);
   return new GameEngineImpl(engine, canvas, engine.webGLVersion >= 2 ? 'webgl2' : 'webgl1', gfx);
 }

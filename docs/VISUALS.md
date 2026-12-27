@@ -168,3 +168,21 @@ La oclusión en rincones sale del volumen de luz, así que existe desde `low` au
 - Con una mira de aumento se amplía toda la imagen, no solo la lente: dibujar el mundo dos veces costaría la mitad de los fps.
 - El arma no recibe la gradación ni el grano.
 - De lejos, las plantas se ven planas.
+
+## Parones: qué se prepara durante la carga
+
+Medido en partidas de entrenamiento de unos 20 s a 2560×1440 (Radeon RX 7800 XT, pantalla de 144 Hz, build de producción): la media ya era de unos
+135 fps, pero había hasta 8 parones de 60 a 256 ms. Ahora hay 0 o 1. Causas y arreglos:
+
+| Causa | Arreglo |
+|---|---|
+| Babylon borra un shader con el último material que lo usa: cada cambio de arma y cada repetición lo compilaban otra vez (~15 ms cada uno) | `Effect.PersistentMode` (`gameEngine.ts`) |
+| Direct3D acaba de compilar un shader al dibujar con él por primera vez | `warmScene` dibuja la escena entera, también lo oculto, con el lienzo escondido |
+| Un cuerpo que se desvanece usa la versión con transparencia de 8 materiales; el marcado por radar, la del contorno | `RemotePlayers.rehearse` las pide en la carga |
+| Una textura `<img>` se descomprime dentro de `texImage2D` (~20 ms) | `ImageBitmap`, que llega descomprimida de otro hilo (salvo en Safari) |
+| Sonidos de habilidades y rachas generados al sonar | `AudioEngine.preloadMatch`, en otro hilo y desde el principio de la carga |
+| Chrome prepara cada tipo de dibujo HTML la primera vez (~130 ms) y luego lo guarda en disco | `ScreenFx.rehearse` enseña las capas casi transparentes durante la carga |
+
+Un material o un efecto nuevo que cambie de versión a mitad de partida (transparencia, contorno, instancias…) tiene que entrar en ese ensayo.
+
+Sin aceleración gráfica en el navegador (SwiftShader), el mismo equipo da 12 fps a 1920×1080: por eso el juego avisa al arrancar.

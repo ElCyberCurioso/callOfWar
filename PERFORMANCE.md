@@ -151,6 +151,22 @@ En frío la espera añadida (1,5–1,8 s) supera en unos 0,5 s a los bloqueos qu
 acorta (probado). Queda algún bloqueo suelto de unos 0,1 s al sintetizar un sonido por primera vez. Si la compilación pasa de 4 s, la partida
 empieza igualmente y lo que falte aparece después.
 
+### 1.5d Parones en partida y versión de Windows (2026-12-27)
+
+Entrenamiento en FOUNDRY a 2560×1440, build de producción, Radeon RX 7800 XT, pantalla de 144 Hz. Causas y arreglos en
+[docs/VISUALS.md](docs/VISUALS.md#parones-qué-se-prepara-durante-la-carga).
+
+| | Preset | FPS medios | Parones > 50 ms | Pico |
+|---|---|---|---|---|
+| Chromium, antes | medium | ≈ 136 | hasta 8 | 234–256 ms |
+| Chromium, después (3 partidas seguidas) | medium | 129–143 | 0 | 22–40 ms |
+| Edge, primera partida con perfil nuevo | por defecto | 127 | 1 | 141 ms |
+| Programa de Windows, primera partida | high | 104 | 3 | 149 ms |
+| Programa de Windows, partidas siguientes | high | 104–119 | 0 | 21–39 ms |
+| Sin aceleración gráfica (1920×1080) | por defecto | 12 | todos | 175 ms |
+
+Tramos de 3 a 25 s. Los presets difieren: las filas no sirven para comparar el programa con el navegador.
+
 ### 1.6 Pruebas automáticas
 
 Recuentos y último resultado en [PROGRESS.md](PROGRESS.md).
