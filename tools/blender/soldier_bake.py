@@ -4,6 +4,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bmesh
 import bpy
 import numpy as np
 import zf
@@ -62,6 +63,52 @@ def garment_uv(o, part):
     lay.data.foreach_set('uv', uv.ravel())
 
 
+def cenir(name):
+    """Ciñe una correa de la pierna: ella se abre un poco y la tela se hunde debajo. Sin esto, las arrugas asoman a través."""
+    objs = [bpy.data.objects[f'{name}.{q}'] for q in ('hi', 'low')]
+    k = 1 if zf.coords(objs[1])[:, 0].mean() > 0 else -1
+    o0, d = J['thigh' + ('R' if k > 0 else 'L')], leg_dir(k)
+    ex = np.cross(d, (0, 0, 1)); ex /= np.linalg.norm(ex); ez = np.cross(ex, d)
+    N = 64
+    def cyl(p):
+        q = p - o0
+        return q @ d, np.arctan2(q @ ez, q @ ex), np.hypot(q @ ez, q @ ex)
+    def rings(a, r, how):
+        i = ((a + np.pi) / (2 * np.pi) * N).astype(int) % N
+        out = np.full(N, np.nan)
+        for b in np.unique(i):
+            out[b] = how(r[i == b])
+        ok = np.nonzero(~np.isnan(out))[0]
+        return np.interp(np.arange(N), np.r_[ok - N, ok, ok + N], np.tile(out[ok], 3))
+    at = lambda v, a: np.interp((a + np.pi) / (2 * np.pi) * N - 0.5, np.arange(-1, N + 1), np.r_[v[-1], v, v[0]])
+    def move(o, p, a, r, to):
+        zf.set_coords(o, p + (to - r)[:, None] * (np.outer(np.cos(a), ex) + np.outer(np.sin(a), ez)))
+    t, a, r = cyl(zf.coords(objs[1])); lo, hi = t.min(), t.max()
+    inner = rings(a, r, np.min)
+    hc_, lc_ = (bpy.data.objects['Pantalon.' + q] for q in ('hi', 'low'))
+    # la malla de juego necesita aristas a los lados de la correa para poder hundirse solo ahí
+    bm = bmesh.new(); bm.from_mesh(lc_.data)
+    for q in (lo - 0.016, lo - 0.002, hi + 0.002, hi + 0.016):
+        near = [f for f in bm.faces if zf.G(np.array(f.calc_center_median())[None])[0][0] * k > -0.01 and abs((zf.G(np.array(f.calc_center_median())[None])[0] - o0) @ d - q) < 0.08]
+        geom = list({v for f in near for v in f.verts}) + list({e for f in near for e in f.edges}) + near
+        bmesh.ops.bisect_plane(bm, geom=geom, plane_co=zf.B((o0 + d * q)[None])[0], plane_no=zf.B(d[None])[0], dist=1e-5)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:]); bm.to_mesh(lc_.data); bm.free()
+    t, a, r = cyl(zf.coords(hc_)); m = (t > lo) & (t < hi) & (zf.coords(hc_)[:, 0] * k > 0)
+    gap = np.clip(rings(a[m], r[m], lambda q: np.percentile(q, 85)) + 0.001 - inner, 0, 0.009)
+    gap = np.mean([np.roll(gap, j) for j in range(-4, 5)], 0)
+    for o in objs:
+        p = zf.coords(o); _, a, r = cyl(p); move(o, p, a, r, r + at(gap, a))
+    worst = 0
+    for o in (hc_, lc_):
+        p = zf.coords(o); t, a, r = cyl(p)
+        w = zf.smoothstep(lo - 0.030, lo - 0.002, t) * zf.smoothstep(hi + 0.030, hi + 0.002, t) * (p[:, 0] * k > 0.004)
+        over = np.maximum(0, r - (at(inner + gap, a) - 0.0015)) * w
+        worst = max(worst, over.max()); move(o, p, a, r, r - over)
+    print(f'CORREA {name}: se abre {gap.max()*1000:.1f} mm, hunde la tela {worst*1000:.1f} mm', flush=True)
+
+
+for o in [o for o in lc.objects if o.type == 'MESH' and o['part'].startswith(('correa_muslo', 'correa_rodilla'))]:
+    cenir(o['part'])
 lows = [o for o in lc.objects if o.type == 'MESH']
 hi_of = {o['part']: o for o in hc.objects if o.type == 'MESH'}
 for o in lows:
@@ -98,6 +145,9 @@ by = lambda f: [o for o in hi_of.values() if f(o.get('group', 'cuerpo'))]
 body = by(lambda q: q not in HEAD)
 upper = [o for o in body if zf.coords(o)[:, 1].max() > 1.36]
 K.ao_vertices(body, 0.16, 24, by(lambda q: q in ('cara', 'casco')))
+for n in ('Chaqueta', 'Pantalon'):   # al moverse se ve tela que en reposo tapa el equipo: que no salga negra
+    at = hi_of[n].data.color_attributes['AO']; q = np.empty(len(at.data) * 4, np.float32); at.data.foreach_get('color', q)
+    at.data.foreach_set('color', 0.42 + 0.58 * q)
 K.ao_vertices(by(lambda q: q in ('cara', 'ojos')), 0.05, 32)
 K.ao_vertices(by(lambda q: q in ('casco', 'auriculares', 'barboquejo', 'pasamontanas')), 0.10, 32, upper)
 print(f'AO {time.time()-T0:.0f} s', flush=True)

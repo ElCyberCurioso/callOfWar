@@ -167,6 +167,8 @@ def weights(kind, p):
 
 PACK = ('mochila', 'parche_espalda', 'compresion', 'hebilla_1', 'hebilla_-1')
 POUCH = ('descarga', 'botiquin')
+# van cosidas o ceñidas a la prenda: siguen a la tela que tienen debajo, no a un hueso
+ON_CLOTH = {'trousers': ('correa_', 'cargo_'), 'jacket': ('bolsillo_hombro', 'bandera', 'brazalete', 'puno')}
 
 
 def skin(o, rig):
@@ -178,6 +180,7 @@ def skin(o, rig):
         kind = 'pouch'
     elif n == 'tubo_agua' or n.startswith('asa'):
         kind = 'chest'
+    kind = next((c for c, q in ON_CLOTH.items() if n.startswith(q)), kind)
     p = zf.coords(o)
     W = weights(kind, p)
     names = list(W)

@@ -186,6 +186,10 @@ El juego no reproduce los huesos: `avatar/baked.ts` convierte cada acción en ca
 Tras 1,4 s sin disparar ni apuntar, quien corre recoge el arma contra el pecho; al disparar vuelve a la postura de tiro. En el fusil de cerrojo y la
 escopeta de corredera se ve a los demás accionar el arma tras cada tiro.
 
+Para que nada se atraviese: correas, bolsillos del pantalón, brazalete y puños llevan los pesos de la prenda que tienen debajo (`ON_CLOTH` en `rig.py`),
+y `cenir` (`soldier_bake.py`) hunde la tela bajo las correas del muslo y la rodilla. En el juego, `avatar.ts` separa los pies al andar de lado y al
+esprintar, no deja que un arma sin apuntar baje a los muslos y gira el pecho con las armas largas (`blade`).
+
 Límites conocidos: la bota es rígida, así que al despegar la puntera entra hasta 1,8 cm en el suelo; y en el deslizamiento, con la Kestrel V, la
 mano izquierda queda a 2,3 cm del arma.
 
